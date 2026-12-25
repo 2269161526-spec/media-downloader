@@ -1442,7 +1442,7 @@
     </main>
 
     <!-- Cloud server monthly traffic total (all users combined) -->
-    <section class="quota-card" aria-label="云端服务器本月总流量">
+    <section class="quota-card" id="quotaCard" aria-label="云端服务器本月总流量">
       <div class="quota-head">
         <span>云端服务器本月总流量</span>
         <span class="quota-note">所有人合计</span>
@@ -1586,6 +1586,7 @@
         historyList: document.getElementById('historyList'),
         historyEmpty: document.getElementById('historyEmpty'),
         btnClearHistory: document.getElementById('btnClearHistory'),
+        quotaCard: document.getElementById('quotaCard'),
         quotaFill: document.getElementById('quotaFill'),
         quotaText: document.getElementById('quotaText'),
         lightboxModal: document.getElementById('lightboxModal'),
@@ -1705,8 +1706,30 @@
         try {
           localStorage.setItem(QUOTA_KEY, JSON.stringify({ month: quotaMonthKey(), bytes: used }));
         } catch (err) {}
+        // Primary total counter: page reports actual downloaded bytes to
+        // the overseas ledger (server-side reporting was unreliable).
+        if (quotaTotalBytes !== null) { quotaTotalBytes += bytes; }
         renderQuota();
-        setTimeout(refreshQuotaTotal, 1500);
+        (async () => {
+          try {
+            const origin = new URL(state.proxyUrl).origin;
+            await fetch(`${origin}/api/usage/report-page`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ bytes: Math.floor(bytes) }),
+              keepalive: true
+            });
+          } catch (err) { /* local fallback already recorded */ }
+          setTimeout(refreshQuotaTotal, 1500);
+        })();
+      }
+      // Quota card only on the home (pre-parse) view: hide once results
+      // are shown and on the history tab.
+      function updateQuotaVisibility() {
+        if (!el.quotaCard) return;
+        const isParse = !state.activeTab || state.activeTab === 'parse';
+        const hasResult = el.resultSection && el.resultSection.classList.contains('show');
+        el.quotaCard.style.display = (isParse && !hasResult) ? '' : 'none';
       }
 
       function addHistoryItem(post) {
@@ -2878,6 +2901,7 @@
         el.loadingCard.classList.remove('show');
         el.noticeCard.classList.remove('show');
         el.resultSection.classList.remove('show');
+        updateQuotaVisibility();
       }
 
       function showNotice({ badge, title, desc, rawUrl, warn }) {
@@ -3086,6 +3110,7 @@
         el.loadingCard.classList.remove('show');
         el.noticeCard.classList.remove('show');
         el.resultSection.classList.add('show');
+        updateQuotaVisibility();
 
         // Avatar
         el.resAvatar.innerHTML = '';
@@ -3664,6 +3689,7 @@
         el.tabHistory.classList.toggle('active', !isParse);
         el.parseView.style.display = isParse ? 'block' : 'none';
         el.historyView.classList.toggle('show', !isParse);
+        updateQuotaVisibility();
       }
 
       // Live Input Detection

@@ -2,7 +2,8 @@
 // POST /api/parse  {url, platform} -> {authorName, authorHandle, authorAvatar, text, postId, media:[...]}
 // GET  /api/media?u=<encoded media url>&name=<filename> -> proxied file with CORS + Content-Disposition
 // GET  /api/usage -> {month, bytes, quotaBytes} domestic-helper total traffic this month (all users)
-// POST /api/usage/report {bytes, month} + x-usage-secret header -> increments the counter (domestic helper only)
+// POST /api/usage/report {bytes, month} + x-usage-secret header -> increments the counter (server only)
+// POST /api/usage/report-page {bytes} (page Origin only) -> page-side download reporting, primary counter source
 // Only public pages / public endpoints are used. No cookies, no login bypass.
 // Usage counter lives in KV binding USAGE_KV; the shared secret is the
 // USAGE_SECRET Worker secret binding. Neither value is in this repo file:
@@ -33,8 +34,9 @@ function fail(message, status = 422) {
 }
 
 /* ---------------- Domestic-helper usage counter ---------------- */
-// The domestic helper (Aliyun FC) reports every byte it streams to users
-// here, so the page can show one total for everybody (owner + friends)
+// The page reports actual downloaded bytes here after each domestic
+// download (Aliyun FC -> workers.dev server reporting proved unreliable),
+// so the page can show one total for everybody (owner + friends)
 // against Aliyun's 20 GB/month free mainland traffic. KV is eventually
 // consistent and increments are read-modify-write, so under heavy
 // concurrency a report can be lost: this is a close estimate, not billing.
@@ -87,6 +89,26 @@ async function handleUsageReport(request, env) {
     return usageJson({ error: "字节数无效。" }, 400);
   }
   const month = /^\d{4}-\d{2}$/.test(String(body.month || "")) ? String(body.month) : usageMonthKey();
+  const key = `usage:${month}`;
+  const current = Math.max(0, parseInt((await env.USAGE_KV.get(key)) || "0", 10) || 0);
+  const total = current + bytes;
+  await env.USAGE_KV.put(key, String(total));
+  return usageJson({ month, bytes: total, quotaBytes: USAGE_QUOTA_BYTES });
+}
+
+async function handleUsageReportPage(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  if (origin !== USAGE_PAGE_ORIGIN) {
+    return usageJson({ error: "不允许的来源。" }, 403);
+  }
+  if (!env || !env.USAGE_KV) return usageJson({ error: "用量账本未配置。" }, 500);
+  let body;
+  try { body = await request.json(); } catch (e) { return usageJson({ error: "请求格式不对。" }, 400); }
+  const bytes = Math.floor(Number(body.bytes) || 0);
+  if (bytes <= 0 || bytes > 500 * 1024 * 1024) {
+    return usageJson({ error: "字节数无效。" }, 400);
+  }
+  const month = usageMonthKey();
   const key = `usage:${month}`;
   const current = Math.max(0, parseInt((await env.USAGE_KV.get(key)) || "0", 10) || 0);
   const total = current + bytes;
@@ -1268,6 +1290,9 @@ export default {
     }
     if (url.pathname === "/api/usage/report" && request.method === "POST") {
       return handleUsageReport(request, env);
+    }
+    if (url.pathname === "/api/usage/report-page" && request.method === "POST") {
+      return handleUsageReportPage(request, env);
     }
 
     if (url.pathname === "/api/media" && request.method === "GET") {
