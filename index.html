@@ -3856,17 +3856,32 @@
       });
     }
     // Installed app: if the WebAPK still launches standalone/minimal-ui
-    // (stale manifest at install time), enter true fullscreen on first tap.
+    // (stale manifest at install time), enter true fullscreen on tap.
+    // A system back-swipe exits fullscreen, so re-enter on the next tap
+    // instead of only once. Capture phase, never preventDefault, so
+    // inputs and buttons keep working normally.
     (function () {
       var installed = window.matchMedia('(display-mode: standalone)').matches ||
         window.matchMedia('(display-mode: minimal-ui)').matches;
       if (!installed || !document.fullscreenEnabled) return;
-      window.addEventListener('pointerdown', function goFullscreen() {
+      function goFullscreen() {
         if (document.fullscreenElement) return;
         var el = document.documentElement;
-        var p = el.requestFullscreen && el.requestFullscreen({ navigationUI: 'hide' });
-        if (p && p.catch) p.catch(function () {});
-      }, { once: true });
+        try {
+          var p = el.requestFullscreen && el.requestFullscreen({ navigationUI: 'hide' });
+          if (p && p.catch) p.catch(function () {});
+        } catch (e) { /* needs a user gesture; next tap retries */ }
+      }
+      window.addEventListener('pointerdown', goFullscreen, { capture: true, passive: true });
+      document.addEventListener('fullscreenchange', function () {
+        // Exited via back-swipe: arm re-entry for the next tap (above).
+        // Also try immediately in case a gesture context is still live.
+        if (!document.fullscreenElement) goFullscreen();
+      });
+      window.addEventListener('pageshow', goFullscreen);
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') goFullscreen();
+      });
     })();
   </script>
 </body>
