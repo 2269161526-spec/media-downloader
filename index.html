@@ -1554,13 +1554,38 @@
         }, 2600);
       }
 
+      // Audio must never be relabeled as video: some paths (custom-backend
+      // normalization, old history entries) used to map every non-image to
+      // 'video', so Douyin background music showed as 「视频 N」. Detect audio
+      // by type, extension, or the media URL itself and fix it in place.
+      function looksLikeAudio(item) {
+        if (!item) return false;
+        if (item.type === 'audio') return true;
+        if (/^(mp3|m4a|aac|wav|ogg)$/i.test(item.ext || '')) return true;
+        let u = String(item.url || '');
+        try { u = decodeURIComponent(u); } catch (e) {}
+        return /\.(mp3|m4a|aac|wav|ogg)(\?|&|$)/i.test(u) || /ies-music/i.test(u);
+      }
+      function normalizeMediaTypes(post) {
+        if (post && Array.isArray(post.media)) {
+          post.media.forEach((m) => {
+            if (looksLikeAudio(m)) {
+              m.type = 'audio';
+              m.variants = [];
+              if (!m.ext) m.ext = 'mp3';
+            }
+          });
+        }
+        return post;
+      }
+
       // Safe localStorage helpers
       function loadHistory() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (!raw) return [];
           const parsed = JSON.parse(raw);
-          return Array.isArray(parsed) ? parsed : [];
+          return Array.isArray(parsed) ? parsed.map(normalizeMediaTypes) : [];
         } catch (err) {
           return [];
         }
@@ -2526,15 +2551,19 @@
         if (Array.isArray(data.media) && data.media.length > 0) {
           const media = data.media.map((m, idx) => {
             const isImg = m.type === 'image' || m.type === 'photo';
+            const isAud = !isImg && looksLikeAudio(m);
             return {
               id: `proxy_${idx}`,
-              type: isImg ? 'image' : 'video',
+              type: isImg ? 'image' : isAud ? 'audio' : (m.type === 'gif' ? 'gif' : 'video'),
               thumbnail: m.thumbnail || (isImg ? m.url : ''),
               url: m.url,
-              variants: Array.isArray(m.variants) ? m.variants : (isImg ? [] : [{ url: m.url, bitrate: 0, width: 0, height: 0, label: '默认画质' }]),
+              variants: (isImg || isAud) ? [] : (Array.isArray(m.variants) && m.variants.length ? m.variants : [{ url: m.url, bitrate: 0, width: 0, height: 0, label: '默认画质' }]),
               width: m.width || 0,
               height: m.height || 0,
-              ext: m.ext || (isImg ? inferImageExt(m.url) : 'mp4')
+              title: m.title || '',
+              author: m.author || '',
+              duration: m.duration || 0,
+              ext: m.ext || (isImg ? inferImageExt(m.url) : isAud ? 'mp3' : 'mp4')
             };
           });
           const now = new Date();
@@ -2558,15 +2587,16 @@
         if (data.status === 'picker' && Array.isArray(data.picker) && data.picker.length > 0) {
           const media = data.picker.map((p, idx) => {
             const isImg = p.type === 'photo' || p.type === 'image';
+            const isAud = !isImg && looksLikeAudio(p);
             return {
               id: `cb_${idx}`,
-              type: isImg ? 'image' : 'video',
+              type: isImg ? 'image' : isAud ? 'audio' : 'video',
               thumbnail: p.thumb || (isImg ? p.url : ''),
               url: p.url,
-              variants: isImg ? [] : [{ url: p.url, bitrate: 0, width: 0, height: 0, label: '最高清' }],
+              variants: (isImg || isAud) ? [] : [{ url: p.url, bitrate: 0, width: 0, height: 0, label: '最高清' }],
               width: 0,
               height: 0,
-              ext: isImg ? inferImageExt(p.url) : 'mp4'
+              ext: isImg ? inferImageExt(p.url) : isAud ? 'mp3' : 'mp4'
             };
           });
           const now = new Date();
@@ -2588,6 +2618,7 @@
 
         if ((data.status === 'tunnel' || data.status === 'redirect' || data.status === 'stream') && data.url) {
           const isImg = /\.(jpg|jpeg|png|webp)(\?|$)/i.test(data.url);
+          const isAud = !isImg && looksLikeAudio({ url: data.url, ext: (data.filename || '').split('.').pop() });
           const now = new Date();
           return {
             platform: target.platform,
@@ -2603,13 +2634,13 @@
             text: data.filename || '',
             media: [{
               id: 'cb_0',
-              type: isImg ? 'image' : 'video',
+              type: isImg ? 'image' : isAud ? 'audio' : 'video',
               thumbnail: isImg ? data.url : '',
               url: data.url,
-              variants: isImg ? [] : [{ url: data.url, bitrate: 0, width: 0, height: 0, label: '默认画质' }],
+              variants: (isImg || isAud) ? [] : [{ url: data.url, bitrate: 0, width: 0, height: 0, label: '默认画质' }],
               width: 0,
               height: 0,
-              ext: isImg ? inferImageExt(data.url) : 'mp4'
+              ext: isImg ? inferImageExt(data.url) : isAud ? 'mp3' : 'mp4'
             }]
           };
         }
@@ -2776,7 +2807,7 @@
         const author = sanitizeFilenamePart(post.authorHandle || post.authorName);
         const dateStr = post.dateCompact || formatDateCompact();
         const seq = String(idx + 1).padStart(2, '0');
-        const qSuffix = (item.type !== 'image' && variant && variant.shortEdge)
+        const qSuffix = (item.type !== 'image' && item.type !== 'audio' && variant && variant.shortEdge)
           ? `_${variant.shortEdge}p`
           : '';
         const ext = item.ext || (item.type === 'image' ? 'jpg' : item.type === 'audio' ? 'mp3' : 'mp4');
@@ -2886,6 +2917,7 @@
 
       // Render Parsed Result
       function renderResult(post, fromHistory) {
+        normalizeMediaTypes(post);
         clearBlobCache();
         state.currentPost = post;
         state.selectedQualities = {};
@@ -2944,7 +2976,7 @@
         const countParts = [];
         if (imgCount > 0) countParts.push(`${imgCount} 张原图`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
-        if (audCount > 0) countParts.push(`${audCount} 个音频`);
+        if (audCount > 0) countParts.push(`${audCount} 个MP3音频`);
         el.resMediaCount.textContent = `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
         el.batchStatus.textContent = fromHistory
           ? '来自本地历史记录，若链接过期可点「重新解析」'
@@ -2976,7 +3008,7 @@
           if (isImage) {
             badge.textContent = `原图 ${idx + 1}${item.width && item.height ? ` · ${item.width}×${item.height}` : ''}`;
           } else if (isAudio) {
-            badge.textContent = `背景音乐${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
+            badge.textContent = `${(item.ext || 'mp3').toUpperCase()}音频 · 背景音乐${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
           } else {
             const typeText = item.type === 'gif' ? 'GIF 动图' : '视频';
             badge.textContent = `${typeText} ${idx + 1}${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
@@ -3032,7 +3064,7 @@
           fileSubEl.textContent = isImage
             ? '原图质量'
             : isAudio
-              ? (item.title ? `🎵 ${item.title}` : '背景音乐音频')
+              ? (item.title ? `🎵 ${item.title}` : `${(item.ext || 'mp3').toUpperCase()}音频（背景音乐）`)
               : (activeVariant ? `当前画质：${activeVariant.label}` : 'MP4 视频');
 
           // Quality switcher for videos with >1 variant
@@ -3080,7 +3112,7 @@
           dlBtn.type = 'button';
           dlBtn.className = 'btn btn-primary btn-sm';
           dlBtn.dataset.dlBtn = String(idx);
-          dlBtn.textContent = isImage ? '下载原图' : isAudio ? '下载音频' : '下载视频';
+          dlBtn.textContent = isImage ? '下载原图' : isAudio ? `下载${(item.ext || 'mp3').toUpperCase()}音频` : '下载视频';
 
           metaRow.appendChild(fileInfo);
           metaRow.appendChild(dlBtn);
@@ -3204,7 +3236,7 @@
             // Mobile Web Share API (save to Photos / Files directly on Android & iOS)
             if (navigator.share && navigator.canShare) {
               try {
-                const fileObj = new File([result.blob], filename, { type: result.blob.type || (isImage ? 'image/jpeg' : 'video/mp4') });
+                const fileObj = new File([result.blob], filename, { type: result.blob.type || (isImage ? 'image/jpeg' : isAudio ? 'audio/mpeg' : 'video/mp4') });
                 if (navigator.canShare({ files: [fileObj] })) {
                   const shareBtn = document.createElement('button');
                   shareBtn.type = 'button';

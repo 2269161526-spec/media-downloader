@@ -7,6 +7,8 @@ const UA_DESKTOP =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const UA_MOBILE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const UA_ANDROID =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -230,7 +232,7 @@ function extractInitialState(html) {
   if (end > 0) s = s.slice(0, end);
   s = s.trim().replace(/;$/, "");
   // the state contains literal `undefined` values
-  s = s.replace(/:undefined(?=[,}])/g, ":null");
+  s = s.replace(/([:,\[])undefined(?=[,}\]])/g, "$1null");
   try {
     return JSON.parse(s);
   } catch (e) {
@@ -238,52 +240,184 @@ function extractInitialState(html) {
   }
 }
 
+function xhsNoteFromState(state, targetId) {
+  if (!state) return null;
+  const direct = state.noteData?.data?.noteData;
+  if (direct && (!targetId || direct.noteId === targetId || direct.imageList || direct.video)) return direct;
+  const map = state.note?.noteDetailMap || {};
+  for (const k of Object.keys(map)) {
+    const n = map[k]?.note;
+    if (n && (!targetId || k === targetId || n.noteId === targetId)) return n;
+  }
+  // Last resort: bounded recursive search for the target note object.
+  const seen = new Set();
+  const walk = (o, depth) => {
+    if (!o || typeof o !== "object" || depth > 7 || seen.has(o)) return null;
+    seen.add(o);
+    if (o.noteId && (!targetId || o.noteId === targetId) && (o.imageList || o.video)) return o;
+    for (const k of Object.keys(o)) {
+      const hit = walk(o[k], depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(state, 0);
+}
+
+// If __INITIAL_STATE__ will not parse, pull the target note's media URLs
+// straight out of the raw HTML, scoped to the segment around its noteId so
+// related-note covers are not picked up. Never falls back to og:image.
+function xhsNoteFromRawHtml(html, targetId) {
+  if (!html || !targetId) return null;
+  const at = html.indexOf(`"noteId":"${targetId}"`);
+  if (at < 0) return null;
+  const seg = html.slice(Math.max(0, at - 20000), at + 200000);
+  const clean = (u) => decodeHtml(u).replace(/\\u002F/gi, "/");
+  const masterUrls = [...seg.matchAll(/"masterUrl":"([^"]+)"/g)].map((m) => clean(m[1]));
+  const imageUrls = [];
+  const seenFile = new Set();
+  for (const m of seg.matchAll(/"urlDefault":"([^"]+)"/g)) {
+    const u = clean(m[1]);
+    const key = u.split("!")[0].split("?")[0];
+    if (!seenFile.has(key)) { seenFile.add(key); imageUrls.push(u); }
+  }
+  if (!masterUrls.length && !imageUrls.length) return null;
+  const title = (seg.match(/"title":"([^"]*)"/) || [])[1] || "";
+  const nick = (seg.match(/"nickName":"([^"]*)"/) || [])[1] || "";
+  return {
+    noteId: targetId,
+    title: decodeHtml(title),
+    desc: "",
+    type: masterUrls.length ? "video" : "normal",
+    user: { nickName: decodeHtml(nick), userId: "xiaohongshu", avatar: "" },
+    imageList: imageUrls.map((u) => ({ urlDefault: u })),
+    video: masterUrls.length
+      ? { media: { stream: { h264: masterUrls.map((u) => ({ masterUrl: u })) } } }
+      : null,
+  };
+}
+
+async function xhsAttempt(url, ua, extraHeaders) {
+  try {
+    const { text } = await fetchText(url, { ua, headers: extraHeaders || {} });
+    return text || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+// Follow the short link manually so the site-set acw_tc cookie from the
+// redirect response is carried into the note request, like a browser does.
+async function xhsAttemptShortLink(shortUrl, ua) {
+  try {
+    const r1 = await fetch(shortUrl, {
+      redirect: "manual",
+      headers: { "User-Agent": ua, "Accept-Language": "zh-CN,zh;q=0.9" },
+    });
+    const loc = r1.headers.get("location") || "";
+    const cookie = (r1.headers.get("set-cookie") || "").split(";")[0];
+    try { await r1.body?.cancel(); } catch (e) {}
+    if (!loc) return "";
+    return await xhsAttempt(loc, ua, cookie ? { Cookie: cookie } : {});
+  } catch (e) {
+    return "";
+  }
+}
+
 async function parseXiaohongshu(origin, rawUrl) {
-  let url = rawUrl;
-  if (/xhslink\.com/i.test(url)) url = await resolveUrl(url);
-  const { res, text: html, finalUrl } = await fetchText(url, { ua: UA_MOBILE });
-  const state = extractInitialState(html);
-  const noteMap = state?.note?.noteDetailMap || {};
-  let note = state?.noteData?.data?.noteData || null;
-  if (!note) {
-    for (const k of Object.keys(noteMap)) {
-      if (noteMap[k]?.note) { note = noteMap[k].note; break; }
+  const isShort = /xhslink\.com/i.test(rawUrl);
+  // From overseas egress the short link ultimately redirects to a rednote
+  // login-error page, losing the note id/token. Capture the first redirect
+  // target manually — it carries /discovery/item/<id>?xsec_token=... — and
+  // build candidates from that instead of the final login URL.
+  let resolved = rawUrl;
+  let shortCookie = "";
+  if (isShort) {
+    try {
+      const r1 = await fetch(rawUrl, {
+        redirect: "manual",
+        headers: { "User-Agent": UA_MOBILE, "Accept-Language": "zh-CN,zh;q=0.9" },
+      });
+      const loc = r1.headers.get("location") || "";
+      shortCookie = (r1.headers.get("set-cookie") || "").split(";")[0];
+      try { await r1.body?.cancel(); } catch (e) {}
+      resolved = loc || (await resolveUrl(rawUrl));
+    } catch (e) {
+      resolved = await resolveUrl(rawUrl);
     }
   }
-  if (!note) {
-    // Retry once with a desktop UA; serving is occasionally flaky.
-    try {
-      const retry = await fetchText(url, { ua: UA_DESKTOP });
-      const retryState = extractInitialState(retry.text);
-      const retryMap = retryState?.note?.noteDetailMap || {};
-      note = retryState?.noteData?.data?.noteData || null;
-      if (!note) {
-        for (const k of Object.keys(retryMap)) {
-          if (retryMap[k]?.note) { note = retryMap[k].note; break; }
-        }
-      }
-    } catch (e) {}
+  const idMatch =
+    resolved.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/) ||
+    rawUrl.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/);
+  const targetId = idMatch ? idMatch[1] : "";
+  let token = "";
+  try { token = new URL(resolved).searchParams.get("xsec_token") || ""; } catch (e) {}
+  if (!token) {
+    try { token = new URL(rawUrl).searchParams.get("xsec_token") || ""; } catch (e) {}
+  }
+  const tokenQs = token
+    ? `?xsec_token=${encodeURIComponent(token)}&xsec_source=app_share`
+    : "?xsec_source=app_share";
+  const candidates = [];
+  if (targetId) {
+    candidates.push(
+      `https://www.xiaohongshu.com/discovery/item/${targetId}${tokenQs}`,
+      `https://www.xiaohongshu.com/explore/${targetId}${tokenQs}`,
+      `https://www.rednote.com/explore/${targetId}${tokenQs}`,
+      `https://www.rednote.com/discovery/item/${targetId}${tokenQs}`
+    );
+  }
+  if (resolved && /\/(explore|discovery\/item)\//.test(resolved) && !candidates.includes(resolved)) candidates.unshift(resolved);
+
+  // Xiaohongshu serving from datacenter egress is flaky: the same link can
+  // return the full note, a login shell, or only og tags depending on UA /
+  // URL variant / moment. Try batches in parallel, like Threads/IG.
+  // Keep total attempts modest: each redirect counts as a subrequest and
+  // the free Worker plan caps them per invocation.
+  const batches = [
+    [
+      ...(isShort ? [() => xhsAttemptShortLink(rawUrl, UA_MOBILE)] : []),
+      ...candidates.slice(0, 3).map((u, i) =>
+        () => xhsAttempt(u, i % 2 ? UA_ANDROID : UA_MOBILE, shortCookie ? { Cookie: shortCookie } : {})),
+    ],
+    [
+      ...(isShort ? [() => xhsAttempt(rawUrl, UA_ANDROID)] : []),
+      ...candidates.slice(0, 3).map((u, i) =>
+        () => xhsAttempt(u, i % 2 ? UA_MOBILE : UA_ANDROID, { Referer: "https://www.xiaohongshu.com/" })),
+    ],
+  ];
+  let note = null;
+  for (const batch of batches) {
+    if (!batch.length) continue;
+    const htmls = await Promise.all(batch.map((fn) => fn()));
+    for (const html of htmls) {
+      note = xhsNoteFromState(extractInitialState(html), targetId) || xhsNoteFromRawHtml(html, targetId);
+      if (note && (note.imageList?.length || note.video)) break;
+      note = null;
+    }
+    if (note) break;
   }
   if (!note) {
     // Never return og:image here: for a video note that is just the cover,
     // and downloading it looks like "the video saved as a picture".
     throw new Error(
-      "小红书没有返回笔记内容（只拿到了封面，为避免下错没有当成原文件），链接里的 xsec_token 可能已过期或需要登录。请在小红书 App 里重新复制分享链接再试。"
+      "小红书把解析小助手拦在登录页了（小助手在海外服务器上，小红书对海外访问要求登录），暂时拿不到笔记原图/视频，为避免下错封面没有冒充原文件。可以稍后再试，或先在小红书 App 里打开保存。"
     );
   }
   const media = [];
   const video = note.video;
-  const streams =
-    video?.media?.stream?.h264 || video?.media?.stream?.h265 || video?.media?.stream?.av1 || [];
+  const streamObj = video?.media?.stream || {};
+  const streams = streamObj.h264 || streamObj.h265 || streamObj.av1 ||
+    Object.values(streamObj).find((v) => Array.isArray(v) && v.length) || [];
   if (streams.length) {
     const sorted = [...streams].sort((a, b) => (b.height || 0) - (a.height || 0));
     const variants = sorted
-      .filter((s) => s.masterUrl || s.backupUrls?.[0])
-      .map((s) => ({
-        url: s.masterUrl || s.backupUrls[0],
-        label: s.height ? `${s.height}P` : "默认画质",
-        width: s.width || 0,
-        height: s.height || 0,
+      .filter((st) => st.masterUrl || st.backupUrls?.[0])
+      .map((st) => ({
+        url: st.masterUrl || st.backupUrls[0],
+        label: st.height ? `${st.height}P` : "默认画质",
+        width: st.width || 0,
+        height: st.height || 0,
       }));
     if (variants.length) {
       media.push(
@@ -313,7 +447,7 @@ async function parseXiaohongshu(origin, rawUrl) {
     authorHandle: note.user?.userId || "xiaohongshu",
     authorAvatar: note.user?.avatar || "",
     text: [note.title, note.desc].filter(Boolean).join("\n"),
-    postId: note.noteId || "",
+    postId: note.noteId || targetId || "",
     media,
   };
 }
