@@ -1218,12 +1218,6 @@
             历史 <span class="tab-badge" id="historyCount">0</span>
           </button>
         </nav>
-        <button type="button" class="icon-pill-btn" id="btnOpenSettings" title="解析接口设置" aria-label="解析接口设置">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
       </div>
     </header>
 
@@ -1297,7 +1291,7 @@
           <strong>各平台纯前端解析说明：</strong>
           <ul>
             <li><strong>推特 / X（直连可用）：</strong>通过公开接口直接解析原图（<code>?name=orig</code>）与多画质视频，失败自动切备用接口。</li>
-            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。未配置自建后端时，被拦截会如实提示原因并提供复制链接；若在右上角「设置」填入你自己的解析后端（如 Cloudflare Worker / 自建 Cobalt），即可统一解析。</li>
+            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置解析小助手，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
             <li><strong>暂不支持：</strong>私密账号（锁推 / 私密帖）、已删除内容以及 IG 快拍（Stories）。</li>
             <li><strong>手机保存：</strong>下载直接抓取文件流并触发保存，同时提供「点此手动保存」与「系统分享 / 存相册」备用按钮。</li>
           </ul>
@@ -1410,42 +1404,6 @@
     </div>
   </div>
 
-  <!-- Settings Modal -->
-  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-label="解析接口设置">
-    <div class="confirm-box" style="max-width:390px;text-align:left;">
-      <h3 style="text-align:center;margin-bottom:10px;">自定义解析后端（可选）</h3>
-      <div class="settings-hint">
-        <strong>两个小助手，分工不同：</strong><br />
-        国内链接（小红书 / 抖音 / 哔哩哔哩）走<strong>国内小助手</strong>，海外链接（Instagram / 脆 Threads）走<strong>海外小助手</strong>；X（推特）页面自己解析，下载时走海外小助手转拿。<br /><br />
-        国内小助手已内置，朋友打开即可用；如需换自己的可在下面改。
-      </div>
-      <label for="proxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px;color:var(--text-main);">海外小助手地址（IG / 脆等）</label>
-      <input
-        type="url"
-        id="proxyUrlInput"
-        class="settings-input"
-        placeholder="例如：https://your-worker.workers.dev/api/parse"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书 / 抖音 / B站，已内置）</label>
-      <input
-        type="url"
-        id="cnProxyUrlInput"
-        class="settings-input"
-        placeholder="已内置，留空保存会自动恢复内置地址"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">国内小助手已内置，朋友打开即可用；如需换自己的可改，留空保存会自动恢复内置地址。只填域名也可以，保存时会自动补 /api/parse。</div>
-      <div class="btn-row" style="margin-top:6px;">
-        <button type="button" class="btn btn-ghost btn-sm" id="btnClearProxy">清除</button>
-        <button type="button" class="btn btn-soft btn-sm" id="btnCloseSettings">取消</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btnSaveSettings" style="flex:1;">保存设置</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Toast -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -1454,7 +1412,6 @@
       'use strict';
 
       const STORAGE_KEY = 'oneclick_media_saver_history_v1';
-      const SETTINGS_KEY = 'oneclick_media_saver_settings_v1';
       const MAX_HISTORY = 30;
 
       const PLATFORM_NAMES = {
@@ -1546,13 +1503,6 @@
         confirmDesc: document.getElementById('confirmDesc'),
         btnConfirmCancel: document.getElementById('btnConfirmCancel'),
         btnConfirmOk: document.getElementById('btnConfirmOk'),
-        btnOpenSettings: document.getElementById('btnOpenSettings'),
-        settingsModal: document.getElementById('settingsModal'),
-        proxyUrlInput: document.getElementById('proxyUrlInput'),
-        cnProxyUrlInput: document.getElementById('cnProxyUrlInput'),
-        btnClearProxy: document.getElementById('btnClearProxy'),
-        btnCloseSettings: document.getElementById('btnCloseSettings'),
-        btnSaveSettings: document.getElementById('btnSaveSettings'),
         toast: document.getElementById('toast')
       };
 
@@ -1625,34 +1575,10 @@
 
       const DEFAULT_PROXY_URL = 'https://media-downloader.miaomiao-media.workers.dev/api/parse';
       const DEFAULT_CN_PROXY_URL = 'https://media-doader-cn-kgmtbgezgo.cn-shenzhen.fcapp.run/api/parse';
-      function loadSettings() {
-        try {
-          const raw = localStorage.getItem(SETTINGS_KEY);
-          if (!raw) return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: DEFAULT_CN_PROXY_URL };
-          const obj = JSON.parse(raw) || {};
-          return {
-            proxyUrl: (typeof obj.proxyUrl === 'string') ? obj.proxyUrl.trim() : '',
-            cnProxyUrl: (typeof obj.cnProxyUrl === 'string' && obj.cnProxyUrl.trim()) ? obj.cnProxyUrl.trim() : DEFAULT_CN_PROXY_URL
-          };
-        } catch (err) {
-          return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: DEFAULT_CN_PROXY_URL };
-        }
-      }
-
-      function saveSettings() {
-        try {
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify({ proxyUrl: state.proxyUrl, cnProxyUrl: state.cnProxyUrl }));
-        } catch (err) {}
-        el.btnOpenSettings.classList.toggle('has-proxy', Boolean(state.proxyUrl || state.cnProxyUrl));
-      }
-      function saveProxyUrl(url) {
-        state.proxyUrl = (url || '').trim();
-        saveSettings();
-      }
 
       // Platform-based backend routing: domestic platforms prefer the
-      // domestic helper (Tencent SCF) when configured and fall back to the
-      // overseas helper; overseas platforms always use the overseas helper.
+      // built-in domestic helper; overseas platforms use the built-in
+      // overseas helper. Addresses are built in, not user-configurable.
       const DOMESTIC_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili'];
       function backendFor(platform) {
         if (DOMESTIC_PLATFORMS.includes(platform) && state.cnProxyUrl) return state.cnProxyUrl;
@@ -1660,15 +1586,6 @@
       }
       function backendName(endpoint) {
         return endpoint && endpoint === state.cnProxyUrl ? '国内小助手' : '海外小助手';
-      }
-      function normalizeCnUrl(url) {
-        const v = (url || '').trim().replace(/\/+$/, '');
-        if (!v) return '';
-        try {
-          const u = new URL(v);
-          if (!u.pathname || u.pathname === '/') return u.origin + '/api/parse';
-        } catch (e) {}
-        return v;
       }
 
       // Clipboard copy with execCommand fallback
@@ -2566,8 +2483,8 @@
         } catch (err) {
           throw {
             badge: '自定义后端连接失败',
-            title: '无法连接到你设置的解析后端',
-            desc: '请检查右上角「设置」中的 HTTPS 接口地址是否正确、服务是否在线且已开启跨域响应头（CORS）。',
+            title: '无法连接到解析小助手',
+            desc: '小助手暂时连不上，请稍后再试一次。',
             rawUrl: target.rawUrl,
             warn: false
           };
@@ -2716,7 +2633,7 @@
         throw {
           badge: sawLogin ? 'Threads 登录拦截' : 'Threads 跨域限制',
           title: sawLogin ? 'Threads 要求登录后才能查看该内容' : '浏览器跨域策略（CORS）拦截了直接读取',
-          desc: 'Threads 与 Instagram 一样未对第三方静态网页开放跨域访问权限，纯前端单文件无法直接抓取帖子中的图片和视频。\n\n你可以点击下方按钮复制原链接，或在右上角「设置」中填入自建解析后端地址。',
+          desc: 'Threads 与 Instagram 一样未对第三方静态网页开放跨域访问权限，纯前端单文件无法直接抓取帖子中的图片和视频。\n\n你可以点击下方按钮复制原链接，请稍后再试。',
           rawUrl: target.normalizedUrl,
           warn: true
         };
@@ -2730,7 +2647,7 @@
           throw {
             badge: 'B站短链与跨域限制',
             title: '纯前端无法展开 b23.tv 短链并拉取 B站视频流',
-            desc: 'b23.tv 短链接需要服务端追踪跳转，且 B站接口（api.bilibili.com）未开放跨域（CORS），视频流还强制校验 Referer 防盗链请求头。\n\n你可以点击下方按钮复制提取出的原链接，或在右上角「设置」中配置自建解析后端。',
+            desc: 'b23.tv 短链接需要服务端追踪跳转，且 B站接口（api.bilibili.com）未开放跨域（CORS），视频流还强制校验 Referer 防盗链请求头。\n\n你可以点击下方按钮复制提取出的原链接，请稍后再试。',
             rawUrl: target.rawUrl,
             warn: true
           };
@@ -2779,7 +2696,7 @@
         throw {
           badge: 'B站跨域与防盗链限制',
           title: '纯前端静态网页无法直接解析 B站视频流',
-          desc: 'B站官方接口未向第三方网页开放跨域访问（CORS），且视频直链强制校验 Referer 防盗链请求头，纯前端 HTML 无法直接拉取视频文件。\n\n你可以点击下方按钮复制提取出的干净链接，或在右上角「设置」中接入自建解析后端。',
+          desc: 'B站官方接口未向第三方网页开放跨域访问（CORS），且视频直链强制校验 Referer 防盗链请求头，纯前端 HTML 无法直接拉取视频文件。\n\n你可以点击下方按钮复制提取出的干净链接，请稍后再试。',
           rawUrl: target.normalizedUrl,
           warn: true
         };
@@ -2791,7 +2708,7 @@
         throw {
           badge: '抖音跨域与反爬限制',
           title: '纯前端静态网页无法直接解析抖音视频/图文',
-          desc: '抖音分享短链（v.douyin.com）需要服务端追踪重定向，且详情接口带有动态反爬签名（a_bogus）与跨域限制（CORS），纯前端单文件无法直接提取无水印原文件。\n\n你可以点击下方按钮复制提取出的干净链接，或在右上角「设置」中填入自建解析后端地址。',
+          desc: '抖音分享短链（v.douyin.com）需要服务端追踪重定向，且详情接口带有动态反爬签名（a_bogus）与跨域限制（CORS），纯前端单文件无法直接提取无水印原文件。\n\n你可以点击下方按钮复制提取出的干净链接，请稍后再试。',
           rawUrl: target.rawUrl,
           warn: true
         };
@@ -2804,7 +2721,7 @@
         throw {
           badge: '小红书反爬与跨域限制',
           title: '纯前端静态网页无法直接解析小红书图文/视频',
-          desc: '小红书短链（xhslink.com）与笔记接口均开启了跨域限制（CORS）、登录态校验以及动态请求签名（x-s），纯前端单文件无法直接提取无水印原图和视频。\n\n你可以点击下方按钮复制提取出的干净链接，或在右上角「设置」中填入自建解析后端地址。',
+          desc: '小红书短链（xhslink.com）与笔记接口均开启了跨域限制（CORS）、登录态校验以及动态请求签名（x-s），纯前端单文件无法直接提取无水印原图和视频。\n\n你可以点击下方按钮复制提取出的干净链接，请稍后再试。',
           rawUrl: target.rawUrl,
           warn: true
         };
@@ -3742,57 +3659,15 @@
         if (e.target === el.confirmModal) closeConfirm();
       });
 
-      function openSettings() {
-        el.proxyUrlInput.value = state.proxyUrl || '';
-        el.cnProxyUrlInput.value = state.cnProxyUrl || '';
-        el.settingsModal.classList.add('open');
-      }
-
-      function closeSettings() {
-        el.settingsModal.classList.remove('open');
-      }
-
-      el.btnOpenSettings.addEventListener('click', openSettings);
-      el.btnCloseSettings.addEventListener('click', closeSettings);
-      el.settingsModal.addEventListener('click', (e) => {
-        if (e.target === el.settingsModal) closeSettings();
-      });
-
-      el.btnClearProxy.addEventListener('click', () => {
-        el.proxyUrlInput.value = '';
-        el.cnProxyUrlInput.value = DEFAULT_CN_PROXY_URL;
-        state.cnProxyUrl = DEFAULT_CN_PROXY_URL;
-        saveProxyUrl('');
-        closeSettings();
-        showToast('已恢复内置国内小助手');
-      });
-
-      el.btnSaveSettings.addEventListener('click', () => {
-        const val = el.proxyUrlInput.value.trim();
-        const cnVal = normalizeCnUrl(el.cnProxyUrlInput.value);
-        if ((val && !/^https:\/\//i.test(val)) || (cnVal && !/^https:\/\//i.test(cnVal))) {
-          showToast('请输入以 https:// 开头的有效接口地址');
-          return;
-        }
-        state.cnProxyUrl = cnVal || DEFAULT_CN_PROXY_URL;
-        saveProxyUrl(val);
-        closeSettings();
-        showToast((val || cnVal) ? '已保存小助手地址' : '已切换为纯前端直连模式');
-      });
-
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           closeLightbox();
           closeConfirm();
-          closeSettings();
         }
       });
 
       // Init
       state.history = loadHistory();
-      const savedSettings = loadSettings();
-      state.cnProxyUrl = savedSettings.cnProxyUrl;
-      saveProxyUrl(savedSettings.proxyUrl);
       renderHistory();
       updateInputDetection();
     })();
