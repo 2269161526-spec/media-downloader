@@ -1630,13 +1630,21 @@
         try { u = decodeURIComponent(u); } catch (e) {}
         return /\.(mp3|m4a|aac|wav|ogg)(\?|&|$)/i.test(u) || /ies-music/i.test(u);
       }
+      function inferAudioExt(item) {
+        const ext = String((item && item.ext) || '').replace(/^\./, '').toLowerCase();
+        if (/^(mp3|m4a|aac|wav|ogg)$/.test(ext)) return ext;
+        let u = String((item && item.url) || '');
+        try { u = decodeURIComponent(u); } catch (e) {}
+        const m = u.match(/\.(mp3|m4a|aac|wav|ogg)(?:\?|&|$)/i);
+        return m ? m[1].toLowerCase() : 'mp3';
+      }
       function normalizeMediaTypes(post) {
         if (post && Array.isArray(post.media)) {
           post.media.forEach((m) => {
             if (looksLikeAudio(m)) {
               m.type = 'audio';
               m.variants = [];
-              if (!m.ext) m.ext = 'mp3';
+              m.ext = inferAudioExt(m);
             }
           });
         }
@@ -2751,7 +2759,7 @@
               label: m.label || '',
               livePhoto: !!m.livePhoto,
               duration: m.duration || 0,
-              ext: m.ext || (isImg ? inferImageExt(m.url) : isAud ? 'mp3' : 'mp4')
+              ext: isImg ? (m.ext || inferImageExt(m.url)) : isAud ? inferAudioExt(m) : (m.ext || 'mp4')
             };
           });
           const now = new Date();
@@ -2784,7 +2792,7 @@
               variants: (isImg || isAud) ? [] : [{ url: p.url, bitrate: 0, width: 0, height: 0, label: '最高清' }],
               width: 0,
               height: 0,
-              ext: isImg ? inferImageExt(p.url) : isAud ? 'mp3' : 'mp4'
+              ext: isImg ? inferImageExt(p.url) : isAud ? inferAudioExt(p) : 'mp4'
             };
           });
           const now = new Date();
@@ -2828,7 +2836,7 @@
               variants: (isImg || isAud) ? [] : [{ url: data.url, bitrate: 0, width: 0, height: 0, label: '默认画质' }],
               width: 0,
               height: 0,
-              ext: isImg ? inferImageExt(data.url) : isAud ? 'mp3' : 'mp4'
+              ext: isImg ? inferImageExt(data.url) : isAud ? inferAudioExt({ url: data.url, ext: (data.filename || '').split('.').pop() }) : 'mp4'
             }]
           };
         }
@@ -3222,7 +3230,14 @@
         if (imgCount > 0) countParts.push(`${imgCount} 张原图`);
         if (liveCount > 0) countParts.push(`${liveCount} 个实况视频`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
-        if (audCount > 0) countParts.push(`${audCount} 个MP3音频`);
+        if (audCount > 0) {
+          const audByExt = {};
+          post.media.filter(m => m.type === 'audio').forEach(m => {
+            const ext = inferAudioExt(m).toUpperCase();
+            audByExt[ext] = (audByExt[ext] || 0) + 1;
+          });
+          Object.entries(audByExt).forEach(([ext, n]) => countParts.push(`${n} 个${ext}音频`));
+        }
         el.resMediaCount.textContent = liveCount > 0 ? `${liveCount} 张实况图（封面可手动存，一键只下实况视频）` : `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
         el.batchStatus.textContent = fromHistory
           ? '来自本地历史记录，若链接过期可点「重新解析」'
