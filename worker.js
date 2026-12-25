@@ -123,6 +123,18 @@ function videoItem(origin, url, extra = {}) {
     ext: "mp4",
   };
 }
+function audioItem(origin, url, extra = {}) {
+  const clean = url.startsWith("//") ? "https:" + url : url;
+  return {
+    type: "audio",
+    url: proxyMedia(origin, clean),
+    thumbnail: extra.thumbnail ? proxyMedia(origin, extra.thumbnail) : "",
+    title: extra.title || "",
+    author: extra.author || "",
+    duration: extra.duration || 0,
+    ext: extra.ext || "mp3",
+  };
+}
 
 /* ---------------- Bilibili ---------------- */
 async function parseBilibili(origin, rawUrl) {
@@ -307,6 +319,48 @@ async function parseXiaohongshu(origin, rawUrl) {
 }
 
 /* ---------------- Douyin ---------------- */
+// Douyin sometimes hands back a play URL that returns HTTP 200 with a
+// 0-byte body (notably image-text posts, whose play_addr points at the
+// background-music mp3). Probe candidates the same way the media proxy
+// will fetch them, and only offer URLs that actually return bytes.
+async function probeDouyinMedia(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": UA_DESKTOP,
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        Referer: "https://www.douyin.com/",
+        Range: "bytes=0-1023",
+      },
+      redirect: "follow",
+      signal: ctrl.signal,
+    });
+    if (!res.ok && res.status !== 206) return false;
+    const ct = res.headers.get("Content-Type") || "";
+    if (/^image\//i.test(ct) || /^text\/html/i.test(ct)) return false;
+    const len = res.headers.get("Content-Length");
+    if (len !== null && parseInt(len, 10) === 0) return false;
+    if (!res.body) return len !== null && parseInt(len, 10) > 0;
+    const reader = res.body.getReader();
+    const { done, value } = await reader.read();
+    try { await reader.cancel(); } catch (e) {}
+    return !done && !!value && value.byteLength > 0;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function douyinLooksLikeAudio(url) {
+  if (!url) return false;
+  let s = String(url);
+  try { s = decodeURIComponent(s); } catch (e) {}
+  return /\.mp3(\?|&|$)/i.test(s) || /ies-music/i.test(s);
+}
+
 async function parseDouyin(origin, rawUrl) {
   let url = rawUrl;
   if (/v\.douyin\.com/i.test(url)) url = await resolveUrl(url);
@@ -340,22 +394,118 @@ async function parseDouyin(origin, rawUrl) {
     authorName = item.author?.nickname || authorName;
     avatar = item.author?.avatar_thumb?.url_list?.[0] || "";
     text = item.desc || "";
-    const play = item.video?.play_addr?.url_list?.[0];
     const cover = item.video?.cover?.url_list?.[0] || item.video?.origin_cover?.url_list?.[0] || "";
-    if (play) {
-      const noWm = play.replace("playwm", "play");
-      media.push(
-        videoItem(origin, noWm, {
-          thumbnail: cover,
-          width: item.video?.width || 0,
-          height: item.video?.height || 0,
-        })
-      );
+    const images = Array.isArray(item.images) ? item.images : [];
+    // Image-text posts (aweme_type 2) still carry a video object, but its
+    // play_addr is the background music (an .mp3 wrapped in the play
+    // endpoint) and downloads as an empty file. The real media is images[].
+    const playUri = item.video?.play_addr?.uri || "";
+    const firstPlay = item.video?.play_addr?.url_list?.[0] || "";
+    const isImagePost =
+      item.aweme_type === 2 ||
+      (images.length > 0 &&
+        (douyinLooksLikeAudio(playUri) ||
+          douyinLooksLikeAudio(firstPlay) ||
+          !item.video?.duration ||
+          !item.video?.bit_rate?.length));
+    if (isImagePost && images.length) {
+      for (const im of images) {
+        // url_list last entry is usually the jpeg rendition; download_url_list
+        // is watermarked, so prefer url_list.
+        const u = im.url_list?.[im.url_list.length - 1] || im.url_list?.[0];
+        if (u) {
+          const ext = /\.webp(\?|$)/i.test(u) ? "webp" : /\.png(\?|$)/i.test(u) ? "png" : "jpg";
+          media.push(imgItem(origin, u, { width: im.width || 0, height: im.height || 0, ext }));
+        }
+      }
     }
-    if (!media.length && Array.isArray(item.images)) {
-      for (const im of item.images) {
+    if (!media.length && !douyinLooksLikeAudio(playUri) && !douyinLooksLikeAudio(firstPlay)) {
+      // Real video: gather every candidate (bit_rate variants first, then
+      // play_addr), no-watermark rewrite first, original as fallback, and
+      // keep only URLs that probe as non-empty.
+      const candidates = [];
+      const seen = new Set();
+      const addCandidate = (u, meta = {}) => {
+        if (!u || douyinLooksLikeAudio(u)) return;
+        for (const cand of [u.replace("playwm", "play"), u]) {
+          if (seen.has(cand)) continue;
+          seen.add(cand);
+          candidates.push({ url: cand, ...meta });
+        }
+      };
+      const bitRates = Array.isArray(item.video?.bit_rate) ? [...item.video.bit_rate] : [];
+      bitRates.sort((a, b) => (b.bit_rate || 0) - (a.bit_rate || 0));
+      for (const br of bitRates) {
+        for (const u of br.play_addr?.url_list || []) {
+          addCandidate(u, {
+            bitrate: br.bit_rate || 0,
+            width: br.play_addr?.width || item.video?.width || 0,
+            height: br.play_addr?.height || item.video?.height || 0,
+            label: br.gear_name || (br.play_addr?.height ? `${br.play_addr.height}p` : "默认画质"),
+          });
+        }
+      }
+      for (const u of item.video?.play_addr?.url_list || []) {
+        addCandidate(u, { width: item.video?.width || 0, height: item.video?.height || 0, label: "默认画质" });
+      }
+      const probed = await Promise.all(
+        candidates.slice(0, 8).map(async (c) => ({ ...c, ok: await probeDouyinMedia(c.url) }))
+      );
+      const valid = probed.filter((c) => c.ok);
+      if (valid.length) {
+        // One variant per quality label, best first.
+        const variants = [];
+        const labels = new Set();
+        for (const v of valid) {
+          if (labels.has(v.label)) continue;
+          labels.add(v.label);
+          variants.push(v);
+        }
+        media.push(
+          videoItem(origin, variants[0].url, {
+            thumbnail: cover,
+            width: variants[0].width || item.video?.width || 0,
+            height: variants[0].height || item.video?.height || 0,
+            variants,
+          })
+        );
+      } else if (candidates.length && !images.length) {
+        throw new Error("抖音返回的视频文件是空的，暂时下不了，请稍后重新解析再试。");
+      }
+    }
+    if (!media.length && images.length) {
+      for (const im of images) {
         const u = im.url_list?.[im.url_list.length - 1] || im.url_list?.[0];
         if (u) media.push(imgItem(origin, u, { width: im.width || 0, height: im.height || 0 }));
+      }
+    }
+  }
+  // Background music as its own downloadable audio item. Douyin exposes it
+  // via music.play_url, or (image posts) as the mp3 in video.play_addr.uri.
+  if (item && media.length) {
+    const musicCandidates = [
+      ...(item.music?.play_url?.url_list || []),
+      ...(item.music?.play_addr?.url_list || []),
+      item.video?.play_addr?.uri || "",
+    ].filter((u) => u && /^https?:\/\//i.test(u));
+    for (const cand of musicCandidates) {
+      const ext = /\.m4a(\?|$)/i.test(cand) ? "m4a" : /\.mp3(\?|$)/i.test(cand) ? "mp3" : "";
+      if (!ext) continue;
+      if (await probeDouyinMedia(cand)) {
+        media.push(
+          audioItem(origin, cand, {
+            thumbnail:
+              item.music?.cover_medium?.url_list?.[0] ||
+              item.music?.cover_thumb?.url_list?.[0] ||
+              item.video?.cover?.url_list?.[0] ||
+              "",
+            title: item.music?.title || "",
+            author: item.music?.author || "",
+            duration: item.music?.duration || 0,
+            ext,
+          })
+        );
+        break;
       }
     }
   }
@@ -363,7 +513,11 @@ async function parseDouyin(origin, rawUrl) {
     const ogVideo = ogMeta(html, "og:video") || ogMeta(html, "og:video:url");
     const ogImage = ogMeta(html, "og:image");
     text = text || ogMeta(html, "og:title") || ogMeta(html, "og:description");
-    if (ogVideo) media.push(videoItem(origin, ogVideo.replace("playwm", "play"), { thumbnail: ogImage }));
+    if (ogVideo && !douyinLooksLikeAudio(ogVideo)) {
+      const cand = ogVideo.replace("playwm", "play");
+      if (await probeDouyinMedia(cand)) media.push(videoItem(origin, cand, { thumbnail: ogImage }));
+      else if (await probeDouyinMedia(ogVideo)) media.push(videoItem(origin, ogVideo, { thumbnail: ogImage }));
+    }
     else if (ogImage && isNote) media.push(imgItem(origin, ogImage));
   }
   if (!media.length) {
@@ -843,7 +997,7 @@ function detectPlatform(url, given) {
 const MEDIA_SUFFIXES = [
   ".bilivideo.com", ".bilivideo.cn", ".hdslb.com", ".akamaized.net",
   ".xhscdn.com", ".xiaohongshu.com", ".rednotecdn.com",
-  ".douyinvod.com", ".douyinpic.com", ".byteimg.com", ".bytecdn.cn", ".snssdk.com", ".amemv.com", ".ixigua.com",
+  ".douyinvod.com", ".douyinpic.com", ".douyinstatic.com", ".byteimg.com", ".bytecdn.cn", ".snssdk.com", ".amemv.com", ".ixigua.com",
   ".cdninstagram.com", ".fbcdn.net",
   ".twimg.com",
 ];
@@ -880,6 +1034,13 @@ async function handleMedia(request, url) {
   const upstream = await fetch(parsed.toString(), { headers, redirect: "follow" });
   if (!upstream.ok && upstream.status !== 206) {
     return fail(`媒体文件获取失败（HTTP ${upstream.status}），链接可能已过期，请重新解析。`, 502);
+  }
+  // Some CDNs (Douyin play endpoint for image posts) answer 200 with a
+  // 0-byte body. Surface that as an honest error instead of an empty file.
+  const upstreamLen = upstream.headers.get("Content-Length");
+  if (upstreamLen !== null && parseInt(upstreamLen, 10) === 0) {
+    try { await upstream.body?.cancel(); } catch (e) {}
+    return fail("平台返回的文件是空的，请重新解析再试。", 502);
   }
   const out = new Headers(CORS);
   const ct = upstream.headers.get("Content-Type");

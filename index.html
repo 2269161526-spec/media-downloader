@@ -2779,8 +2779,9 @@
         const qSuffix = (item.type !== 'image' && variant && variant.shortEdge)
           ? `_${variant.shortEdge}p`
           : '';
-        const ext = item.ext || (item.type === 'image' ? 'jpg' : 'mp4');
-        return `${author}_${dateStr}_${seq}${qSuffix}.${ext}`;
+        const ext = item.ext || (item.type === 'image' ? 'jpg' : item.type === 'audio' ? 'mp3' : 'mp4');
+        const typeSuffix = item.type === 'audio' ? '_music' : '';
+        return `${author}_${dateStr}_${seq}${typeSuffix}${qSuffix}.${ext}`;
       }
 
       // X media (twimg.com) rejects requests carrying a github.io Referer
@@ -2814,7 +2815,12 @@
         }
 
         if (!response.ok) {
-          throw new Error(`服务器返回异常状态（HTTP ${response.status}）`);
+          let detail = '';
+          try {
+            const errBody = await response.clone().json();
+            if (errBody && errBody.error) detail = errBody.error;
+          } catch (e) {}
+          throw new Error(detail || `服务器返回异常状态（HTTP ${response.status}）`);
         }
 
         const contentLengthHeader = response.headers.get('content-length');
@@ -2828,6 +2834,9 @@
         }
         if (expectedType === 'image' && /^video\//i.test(contentType)) {
           throw new Error('拿到的文件类型和图片对不上，已拦下避免下错，请重新解析再试');
+        }
+        if (expectedType === 'audio' && /^image\//i.test(contentType)) {
+          throw new Error('拿到的是封面图不是音频，已拦下避免下错，请重新解析再试');
         }
 
         let blob;
@@ -2930,10 +2939,12 @@
         el.btnRefreshParse.style.display = fromHistory ? 'inline-flex' : 'none';
 
         const imgCount = post.media.filter(m => m.type === 'image').length;
-        const vidCount = post.media.length - imgCount;
+        const audCount = post.media.filter(m => m.type === 'audio').length;
+        const vidCount = post.media.length - imgCount - audCount;
         const countParts = [];
         if (imgCount > 0) countParts.push(`${imgCount} 张原图`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
+        if (audCount > 0) countParts.push(`${audCount} 个音频`);
         el.resMediaCount.textContent = `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
         el.batchStatus.textContent = fromHistory
           ? '来自本地历史记录，若链接过期可点「重新解析」'
@@ -2950,9 +2961,10 @@
           card.dataset.index = String(idx);
 
           const isImage = item.type === 'image';
+          const isAudio = item.type === 'audio';
           const variants = Array.isArray(item.variants) ? item.variants : [];
           const activeVariant = variants[0] || null;
-          const activeUrl = isImage ? item.url : (activeVariant ? activeVariant.url : item.url);
+          const activeUrl = (isImage || isAudio) ? item.url : (activeVariant ? activeVariant.url : item.url);
           const filename = buildDownloadFilename(post, item, idx, activeVariant);
 
           // Preview container
@@ -2963,6 +2975,8 @@
           badge.className = 'media-type-badge';
           if (isImage) {
             badge.textContent = `原图 ${idx + 1}${item.width && item.height ? ` · ${item.width}×${item.height}` : ''}`;
+          } else if (isAudio) {
+            badge.textContent = `背景音乐${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
           } else {
             const typeText = item.type === 'gif' ? 'GIF 动图' : '视频';
             badge.textContent = `${typeText} ${idx + 1}${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
@@ -2970,7 +2984,23 @@
           previewWrap.appendChild(badge);
 
           let videoEl = null;
-          if (isImage) {
+          if (isAudio) {
+            if (item.thumbnail) {
+              const img = document.createElement('img');
+              img.src = mediaProxyUrl(item.thumbnail);
+              img.alt = '音乐封面';
+              img.loading = 'lazy';
+              img.referrerPolicy = 'no-referrer';
+              previewWrap.appendChild(img);
+            }
+            const audioEl = document.createElement('audio');
+            audioEl.src = mediaProxyUrl(item.url);
+            audioEl.controls = true;
+            audioEl.preload = 'metadata';
+            audioEl.style.width = '100%';
+            audioEl.style.display = 'block';
+            previewWrap.appendChild(audioEl);
+          } else if (isImage) {
             const img = document.createElement('img');
             img.src = item.url;
             img.alt = `图片 ${idx + 1}`;
@@ -3000,11 +3030,13 @@
           const fileSubEl = document.createElement('div');
           fileSubEl.className = 'file-sub';
           fileSubEl.textContent = isImage
-            ? '原图质量（?name=orig）'
-            : (activeVariant ? `当前画质：${activeVariant.label}` : 'MP4 视频');
+            ? '原图质量'
+            : isAudio
+              ? (item.title ? `🎵 ${item.title}` : '背景音乐音频')
+              : (activeVariant ? `当前画质：${activeVariant.label}` : 'MP4 视频');
 
           // Quality switcher for videos with >1 variant
-          if (!isImage && variants.length > 1) {
+          if (!isImage && !isAudio && variants.length > 1) {
             const qRow = document.createElement('div');
             qRow.className = 'quality-row';
             const qLabel = document.createElement('span');
@@ -3048,7 +3080,7 @@
           dlBtn.type = 'button';
           dlBtn.className = 'btn btn-primary btn-sm';
           dlBtn.dataset.dlBtn = String(idx);
-          dlBtn.textContent = isImage ? '下载原图' : '下载视频';
+          dlBtn.textContent = isImage ? '下载原图' : isAudio ? '下载音频' : '下载视频';
 
           metaRow.appendChild(fileInfo);
           metaRow.appendChild(dlBtn);
@@ -3092,10 +3124,11 @@
 
         const item = post.media[idx];
         const isImage = item.type === 'image';
+        const isAudio = item.type === 'audio';
         const variants = Array.isArray(item.variants) ? item.variants : [];
         const vIdx = state.selectedQualities[idx] || 0;
         const variant = variants[vIdx] || variants[0] || null;
-        const targetUrl = isImage ? item.url : (variant ? variant.url : item.url);
+        const targetUrl = (isImage || isAudio) ? item.url : (variant ? variant.url : item.url);
         const filename = buildDownloadFilename(post, item, idx, variant);
 
         const dlBtn = el.mediaGrid.querySelector(`[data-dl-btn="${idx}"]`);
@@ -3148,7 +3181,7 @@
               progBar.classList.add('indeterminate');
               statusText.textContent = `正在下载… 已获取 ${formatBytes(loaded)}`;
             }
-          }, isImage ? 'image' : 'video');
+          }, isImage ? 'image' : isAudio ? 'audio' : 'video');
 
           state.blobCache[idx] = { blobUrl: result.blobUrl, blob: result.blob, filename };
 
