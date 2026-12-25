@@ -1737,6 +1737,18 @@
             };
           }
 
+          // 6b. Threads 分享短链 (threads.com/share/<code>)
+          const thShare = rawUrl.match(/https?:\/\/(?:www\.)?(?:threads\.net|threads\.com)\/share\/([A-Za-z0-9_-]+)/i);
+          if (thShare) {
+            return {
+              platform: 'threads',
+              postId: thShare[1],
+              rawUrl,
+              normalizedUrl: `https://www.threads.com/share/${thShare[1]}`,
+              label: '已识别 Threads 分享链接'
+            };
+          }
+
           // 7. 抖音 (Douyin)
           const dyShort = rawUrl.match(/https?:\/\/v\.douyin\.com\/([A-Za-z0-9_-]+)/i);
           if (dyShort) {

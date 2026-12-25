@@ -408,45 +408,180 @@ async function parseInstagram(origin, rawUrl) {
 }
 
 /* ---------------- Threads ---------------- */
-async function parseThreads(origin, rawUrl) {
-  let url = rawUrl.replace("threads.net", "threads.com");
-  if (/threads\.com\/t\//.test(url)) url = await resolveUrl(url);
-  const codeMatch = url.match(/\/post\/([A-Za-z0-9_-]+)/);
-  const userMatch = url.match(/@([^/]+)\/post\//);
-  const { text: html } = await fetchText(url, { ua: UA_DESKTOP });
+// Public pages only, no cookies / login bypass. Threads serves different
+// shells per UA: crawler UAs (Googlebot / facebookexternalhit) usually get
+// og tags and often the embedded post JSON; desktop/mobile often get a JS
+// shell. Try several, prefer embedded media, fall back to og tags.
+const UA_CRAWLERS = [
+  "Googlebot/2.1 (+http://www.google.com/bot.html)",
+  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+  UA_MOBILE,
+  UA_DESKTOP,
+];
 
-  const media = [];
-  const seen = new Set();
-  // video_versions / image_versions2 inside embedded JSON
-  for (const m of html.matchAll(/"video_versions":\[\{"type":\d+,"url":"([^"]+)"/g)) {
-    const u = decodeHtml(m[1]);
-    if (!seen.has(u)) { seen.add(u); media.push(videoItem(origin, u)); }
-  }
-  if (!media.length) {
-    const ogVideo = ogMeta(html, "og:video") || ogMeta(html, "og:video:secure_url");
-    if (ogVideo) media.push(videoItem(origin, ogVideo, { thumbnail: ogMeta(html, "og:image") }));
-  }
-  if (!media.length) {
-    for (const m of html.matchAll(/"image_versions2":\{"candidates":\[\{"url":"([^"]+)"/g)) {
-      const u = decodeHtml(m[1]);
-      if (!seen.has(u)) { seen.add(u); media.push(imgItem(origin, u)); }
+function cleanMediaUrl(u) {
+  if (!u) return "";
+  let s = String(u)
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\\//g, "/")
+    .replace(/&amp;/g, "&");
+  return s.trim();
+}
+
+function threadsSegment(html, postCode) {
+  if (!postCode) return html;
+  const needle = `"code":"${postCode}"`;
+  let idx = html.indexOf(needle);
+  if (idx < 0) return "";
+  // The post object starts at its "media":{ ... } wrapper before "code".
+  let start = html.lastIndexOf('"media":{', idx);
+  if (start < 0 || idx - start > 120000) start = Math.max(0, idx - 60000);
+  // "taken_at" sits near the end of the same post object (after caption);
+  // replies/related posts come after it.
+  let end = html.indexOf('"taken_at"', idx);
+  if (end < 0 || end - idx > 250000) end = Math.min(html.length, idx + 150000);
+  else end += 200;
+  return html.slice(start, end);
+}
+
+function firstImageCandidate(seg) {
+  const m = seg.match(/"image_versions2":\{"candidates":\[\{"url":"([^"]+)"/);
+  return m ? cleanMediaUrl(m[1]) : "";
+}
+
+function videoVariants(block) {
+  const out = [];
+  for (const m of block.matchAll(/\{"type":\d+,"url":"([^"]+)"(?:,"height":(\d+),"width":(\d+))?/g)) {
+    const url = cleanMediaUrl(m[1]);
+    if (url && !out.some((v) => v.url === url)) {
+      out.push({
+        url,
+        width: Number(m[3] || 0),
+        height: Number(m[2] || 0),
+        label: m[2] ? `${m[2]}p` : "默认画质",
+      });
     }
   }
-  if (!media.length) {
-    const ogImage = ogMeta(html, "og:image");
-    if (ogImage) media.push(imgItem(origin, ogImage));
+  out.sort((a, b) => b.height - a.height);
+  return out;
+}
+
+// Extract media scoped to the target post object inside embedded JSON.
+function extractThreadsEmbedded(origin, html, postCode) {
+  const seg = threadsSegment(html, postCode);
+  if (!seg) return null;
+
+  const media = [];
+  const carouselAt = seg.indexOf('"carousel_media":[');
+  if (carouselAt >= 0) {
+    // Carousel children live between carousel_media and the caption.
+    let sub = seg.slice(carouselAt);
+    const capAt = sub.indexOf('"caption":{');
+    if (capAt > 0) sub = sub.slice(0, capAt);
+    // Walk image/video blocks in order; a video block right after an image
+    // block is the same child (image = its cover), so replace, not append.
+    const blocks = [];
+    for (const m of sub.matchAll(/"image_versions2":\{"candidates":\[\{"url":"([^"]+)"/g))
+      blocks.push({ at: m.index, kind: "image", url: cleanMediaUrl(m[1]) });
+    for (const m of sub.matchAll(/"video_versions":\[/g)) {
+      const rest = sub.slice(m.index + m[0].length);
+      const cut = rest.search(/"image_versions2"|"video_versions"/);
+      blocks.push({ at: m.index, kind: "video", variants: videoVariants(cut > 0 ? rest.slice(0, cut) : rest) });
+    }
+    blocks.sort((a, b) => a.at - b.at);
+    const seenNames = new Set();
+    for (const b of blocks) {
+      if (b.kind === "image") {
+        const name = (b.url.split("/").pop() || "").split("?")[0];
+        if (name && seenNames.has(name)) continue;
+        if (name) seenNames.add(name);
+        media.push({ type: "image", url: b.url });
+      } else if (b.variants.length) {
+        const thumb = media.length && media[media.length - 1].type === "image"
+          ? media.pop().url : "";
+        media.push({ type: "video", url: b.variants[0].url, variants: b.variants, thumbnail: thumb });
+      }
+    }
+  } else {
+    // Segment is already scoped to this post, so scan it directly for
+    // video version entries instead of depending on the following key.
+    const variants = seg.includes('"video_versions"') ? videoVariants(seg) : [];
+    if (variants.length) {
+      media.push({ type: "video", url: variants[0].url, variants, thumbnail: firstImageCandidate(seg) });
+    } else {
+      const img = firstImageCandidate(seg);
+      if (img) media.push({ type: "image", url: img });
+    }
   }
-  if (!media.length) {
-    throw new Error("Threads 没有返回这条帖子的媒体，可能需要登录或帖子已删除，暂时解析不了。");
+  if (!media.length) return null;
+
+  const userM = seg.match(/"username":"([^"]+)"/);
+  const nameM = seg.match(/"full_name":"([^"]*)"/);
+  const picM = seg.match(/"profile_pic_url":"([^"]+)"/);
+  const capM = seg.match(/"caption":\{"text":"((?:[^"\\]|\\.)*)"/);
+  let caption = "";
+  if (capM) {
+    try { caption = JSON.parse(`"${capM[1]}"`); } catch (e) { caption = capM[1]; }
   }
   return {
-    authorName: userMatch ? userMatch[1] : "Threads",
-    authorHandle: userMatch ? userMatch[1] : "threads",
-    authorAvatar: "",
-    text: ogMeta(html, "og:title") || ogMeta(html, "og:description") || "",
-    postId: codeMatch ? codeMatch[1] : "",
-    media: media.slice(0, 20),
+    authorName: (nameM && nameM[1]) || (userM && userM[1]) || "Threads",
+    authorHandle: userM ? userM[1] : "threads",
+    authorAvatar: picM ? proxyMedia(origin, cleanMediaUrl(picM[1])) : "",
+    text: caption,
+    media: media.slice(0, 20).map((m) => m.type === "video"
+      ? videoItem(origin, m.url, { variants: m.variants, thumbnail: m.thumbnail || "" })
+      : imgItem(origin, m.url)),
   };
+}
+
+async function parseThreads(origin, rawUrl) {
+  let url = rawUrl.replace(/threads\.net/i, "threads.com");
+  // Share short links (/share/<code>) and /t/<code> redirect to the
+  // canonical /@user/post/<code> URL.
+  if (/threads\.com\/(share|t)\//i.test(url)) url = await resolveUrl(url);
+  const postMatch = url.match(/threads\.com\/@([^/?#]+)\/post\/([A-Za-z0-9_-]+)/i)
+    || url.match(/threads\.com\/(?:t|share)\/([A-Za-z0-9_-]+)/i);
+  if (!postMatch) {
+    throw new Error("这条 Threads 分享链接没能展开成帖子地址，可能已失效。链接本身已识别，可以复制原链接在 Threads 里打开。");
+  }
+  const handle = postMatch.length > 2 ? postMatch[1] : "";
+  const postCode = postMatch.length > 2 ? postMatch[2] : postMatch[1];
+  const canonical = handle
+    ? `https://www.threads.com/@${handle}/post/${postCode}`
+    : `https://www.threads.com/t/${postCode}`;
+
+  let ogFallback = null;
+  for (const ua of UA_CRAWLERS) {
+    let html = "";
+    try {
+      ({ text: html } = await fetchText(canonical, { ua }));
+    } catch (e) { continue; }
+    if (!html) continue;
+
+    const embedded = extractThreadsEmbedded(origin, html, postCode);
+    if (embedded) return { ...embedded, postId: postCode };
+
+    if (!ogFallback) {
+      const ogVideo = cleanMediaUrl(ogMeta(html, "og:video") || ogMeta(html, "og:video:secure_url"));
+      const ogImage = cleanMediaUrl(ogMeta(html, "og:image"));
+      const title = ogMeta(html, "og:title") || ogMeta(html, "og:description") || "";
+      if (ogVideo) {
+        ogFallback = {
+          authorName: handle || "Threads", authorHandle: handle || "threads",
+          authorAvatar: "", text: title, postId: postCode,
+          media: [videoItem(origin, ogVideo, { thumbnail: ogImage })],
+        };
+      } else if (ogImage && /cdninstagram|fbcdn/.test(ogImage)) {
+        ogFallback = {
+          authorName: handle || "Threads", authorHandle: handle || "threads",
+          authorAvatar: "", text: title, postId: postCode,
+          media: [imgItem(origin, ogImage)],
+        };
+      }
+    }
+  }
+  if (ogFallback) return ogFallback;
+  throw new Error("Threads 要求登录或没有返回这条帖子的媒体（帖子可能私密或已删除），暂时解析不了。链接本身已识别，可以复制原链接在 Threads 里打开。");
 }
 
 /* ---------------- X (passthrough, page normally does this itself) ---------------- */
