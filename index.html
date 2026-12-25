@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#fff6f9" />
-  <link rel="manifest" href="manifest.webmanifest?v=3" />
+  <link rel="manifest" href="manifest.webmanifest?v=4" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="一键解析" />
-  <title>一键解析 · 多平台媒体保存</title>
+  <meta name="apple-mobile-web-app-title" content="无水印一键解析" />
+  <title>无水印一键解析 · 多平台媒体保存</title>
   <style>
     :root {
       --bg-page: #fff6f9;
@@ -97,7 +97,9 @@
       justify-content: center;
       box-shadow: var(--shadow-btn);
       flex-shrink: 0;
+      overflow: hidden;
     }
+    .brand-icon img { width: 100%; height: 100%; display: block; }
 
     .brand-text h1 {
       margin: 0;
@@ -1205,14 +1207,9 @@
     <!-- Header -->
     <header class="header">
       <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            <path d="M12 20.5C12 20.5 4.5 15.8 4.5 9.8C4.5 6.8 6.8 4.5 9.5 4.5C11 4.5 12 5.4 12 5.4C12 5.4 13 4.5 14.5 4.5C17.2 4.5 19.5 6.8 19.5 9.8C19.5 15.8 12 20.5 12 20.5Z" fill="#ffffff" fill-opacity="0.28" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>
-            <path d="M12 8.2V14.2M12 14.2L9.5 11.8M12 14.2L14.5 11.8" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </div>
+        <div class="brand-icon" aria-hidden="true"><img src="icon.svg" alt="" width="46" height="46" /></div>
         <div class="brand-text">
-          <h1>一键解析</h1>
+          <h1>无水印一键解析</h1>
           <p>X / IG / 抖音 / B站 / 小红书 / Threads</p>
         </div>
       </div>

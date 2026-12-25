@@ -1,6 +1,6 @@
 {
-  "name": "一键解析 · 多平台媒体保存",
-  "short_name": "一键解析",
+  "name": "无水印一键解析",
+  "short_name": "无水印一键解析",
   "description": "粘贴链接，一键解析并保存多平台图片、视频和音频",
   "lang": "zh-CN",
   "id": "/media-downloader/",
