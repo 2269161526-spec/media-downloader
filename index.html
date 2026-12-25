@@ -1710,8 +1710,7 @@
         saveQuotaStore(QUOTA_TOTAL_CACHE_KEY, quotaTotalBytes);
         renderQuota();
       }
-      async function fetchQuotaTotalOnce() {
-        const origin = new URL(state.proxyUrl).origin;
+      async function fetchQuotaTotalOnce(origin) {
         const res = await fetch(`${origin}/api/usage`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`usage ${res.status}`);
         const data = await res.json();
@@ -1719,13 +1718,18 @@
         return data.bytes;
       }
       async function refreshQuotaTotal() {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            acceptQuotaTotal(await fetchQuotaTotalOnce());
-            flushQuotaPending();
-            return;
-          } catch (err) {
-            if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+        // Domestic ledger first (reachable without VPN); overseas
+        // ledger as fallback during migration.
+        const origins = [new URL(state.cnProxyUrl).origin, new URL(state.proxyUrl).origin];
+        for (const origin of origins) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              acceptQuotaTotal(await fetchQuotaTotalOnce(origin));
+              flushQuotaPending();
+              return;
+            } catch (err) {
+              if (attempt < 1) await new Promise(r => setTimeout(r, 800));
+            }
           }
         }
         renderQuota(); // keep cached total + pending, never local-only
@@ -1737,15 +1741,21 @@
         if (!pending) return;
         quotaFlushInFlight = true;
         try {
-          const origin = new URL(state.proxyUrl).origin;
+          const cnOrigin = new URL(state.cnProxyUrl).origin;
+          const overseasOrigin = new URL(state.proxyUrl).origin;
           while (pending > 0) {
             const chunk = Math.min(pending, 400 * 1024 * 1024);
-            const res = await fetch(`${origin}/api/usage/report-page`, {
+            const report = (origin) => fetch(`${origin}/api/usage/report-page`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ bytes: Math.floor(chunk) }),
               keepalive: true
             });
+            let res = await report(cnOrigin);
+            // Domestic ledger not configured yet (503/404): safe to use
+            // the overseas ledger. Network errors keep bytes pending
+            // instead, so a lost response cannot double-count.
+            if (res.status === 503 || res.status === 404) res = await report(overseasOrigin);
             if (!res.ok) throw new Error(`report ${res.status}`);
             // Move reported bytes from pending into the cached total so
             // the bar does not dip before the next ledger read.
