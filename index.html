@@ -1428,6 +1428,16 @@
         autocomplete="off"
         spellcheck="false"
       />
+      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书专用，可选）</label>
+      <input
+        type="url"
+        id="cnProxyUrlInput"
+        class="settings-input"
+        placeholder="例如：https://xxxx.scf.tencentcs.com/api/parse"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">小红书会拦海外服务器，填了国内小助手后，小红书链接会优先走它；留空则走上面的后端。</div>
       <div class="btn-row" style="margin-top:6px;">
         <button type="button" class="btn btn-ghost btn-sm" id="btnClearProxy">清除</button>
         <button type="button" class="btn btn-soft btn-sm" id="btnCloseSettings">取消</button>
@@ -1474,6 +1484,7 @@
         isBatchDownloading: false,
         history: [],
         proxyUrl: 'https://media-downloader.miaomiao-media.workers.dev/api/parse',
+        cnProxyUrl: '',
         confirmCallback: null
       };
 
@@ -1538,6 +1549,7 @@
         btnOpenSettings: document.getElementById('btnOpenSettings'),
         settingsModal: document.getElementById('settingsModal'),
         proxyUrlInput: document.getElementById('proxyUrlInput'),
+        cnProxyUrlInput: document.getElementById('cnProxyUrlInput'),
         btnClearProxy: document.getElementById('btnClearProxy'),
         btnCloseSettings: document.getElementById('btnCloseSettings'),
         btnSaveSettings: document.getElementById('btnSaveSettings'),
@@ -1611,23 +1623,30 @@
         saveHistory([entry, ...filtered]);
       }
 
+      const DEFAULT_PROXY_URL = 'https://media-downloader.miaomiao-media.workers.dev/api/parse';
       function loadSettings() {
         try {
           const raw = localStorage.getItem(SETTINGS_KEY);
-          if (!raw) return 'https://media-downloader.miaomiao-media.workers.dev/api/parse';
-          const obj = JSON.parse(raw);
-          return (obj && typeof obj.proxyUrl === 'string') ? obj.proxyUrl.trim() : '';
+          if (!raw) return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: '' };
+          const obj = JSON.parse(raw) || {};
+          return {
+            proxyUrl: (typeof obj.proxyUrl === 'string') ? obj.proxyUrl.trim() : '',
+            cnProxyUrl: (typeof obj.cnProxyUrl === 'string') ? obj.cnProxyUrl.trim() : ''
+          };
         } catch (err) {
-          return '';
+          return { proxyUrl: '', cnProxyUrl: '' };
         }
       }
 
+      function saveSettings() {
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify({ proxyUrl: state.proxyUrl, cnProxyUrl: state.cnProxyUrl }));
+        } catch (err) {}
+        el.btnOpenSettings.classList.toggle('has-proxy', Boolean(state.proxyUrl || state.cnProxyUrl));
+      }
       function saveProxyUrl(url) {
         state.proxyUrl = (url || '').trim();
-        try {
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify({ proxyUrl: state.proxyUrl }));
-        } catch (err) {}
-        el.btnOpenSettings.classList.toggle('has-proxy', Boolean(state.proxyUrl));
+        saveSettings();
       }
 
       // Clipboard copy with execCommand fallback
@@ -2504,8 +2523,8 @@
       }
 
       // Optional User-Supplied Custom Backend Parser (Cloudflare Worker / Cobalt-compatible)
-      async function parseViaCustomProxy(target) {
-        const endpoint = state.proxyUrl;
+      async function parseViaCustomProxy(target, endpointOverride) {
+        const endpoint = endpointOverride || state.proxyUrl;
         if (!endpoint) return null;
 
         el.loadingSub.textContent = '正在通过自定义后端接口解析…';
@@ -2755,6 +2774,9 @@
       }
 
       async function parseXiaohongshu(target) {
+        // Xiaohongshu login-walls overseas egress, so XHS prefers the
+        // domestic (Tencent SCF) backend when one is configured.
+        if (state.cnProxyUrl) return await parseViaCustomProxy(target, state.cnProxyUrl);
         if (state.proxyUrl) return await parseViaCustomProxy(target);
         throw {
           badge: '小红书反爬与跨域限制',
@@ -3649,6 +3671,7 @@
 
       function openSettings() {
         el.proxyUrlInput.value = state.proxyUrl || '';
+        el.cnProxyUrlInput.value = state.cnProxyUrl || '';
         el.settingsModal.classList.add('open');
       }
 
@@ -3664,6 +3687,8 @@
 
       el.btnClearProxy.addEventListener('click', () => {
         el.proxyUrlInput.value = '';
+        el.cnProxyUrlInput.value = '';
+        state.cnProxyUrl = '';
         saveProxyUrl('');
         closeSettings();
         showToast('已清除自定义解析后端');
@@ -3671,10 +3696,12 @@
 
       el.btnSaveSettings.addEventListener('click', () => {
         const val = el.proxyUrlInput.value.trim();
-        if (val && !/^https:\/\//i.test(val)) {
+        const cnVal = el.cnProxyUrlInput.value.trim();
+        if ((val && !/^https:\/\//i.test(val)) || (cnVal && !/^https:\/\//i.test(cnVal))) {
           showToast('请输入以 https:// 开头的有效接口地址');
           return;
         }
+        state.cnProxyUrl = cnVal;
         saveProxyUrl(val);
         closeSettings();
         showToast(val ? '已保存自定义解析后端' : '已切换为纯前端直连模式');
@@ -3690,7 +3717,9 @@
 
       // Init
       state.history = loadHistory();
-      saveProxyUrl(loadSettings());
+      const savedSettings = loadSettings();
+      state.cnProxyUrl = savedSettings.cnProxyUrl;
+      saveProxyUrl(savedSettings.proxyUrl);
       renderHistory();
       updateInputDetection();
     })();

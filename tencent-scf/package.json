@@ -1,0 +1,1 @@
+{"description":"Xiaohongshu parse backend for Tencent Cloud SCF Web function (no dependencies)","engines":{"node":">=18"},"main":"index.js","name":"media-downloader-xhs-cn","private":true,"version":"1.0.0"}
