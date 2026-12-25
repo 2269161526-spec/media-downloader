@@ -1709,14 +1709,16 @@
             };
           }
 
-          // 5. Instagram Share link
-          if (/https?:\/\/(?:www\.|m\.)?instagram\.com\/share\//i.test(rawUrl)) {
+          // 5. Instagram 分享短链 (instagram.com/share/<code>，含 /share/reel/ /share/p/)
+          const igShare = rawUrl.match(/https?:\/\/(?:www\.|m\.)?instagram\.com\/share\/(?:(reel|reels|p|tv)\/)?([A-Za-z0-9_-]+)/i);
+          if (igShare) {
             return {
-              platform: 'ig_share',
+              platform: 'instagram',
+              igType: 'share',
+              shortcode: igShare[2],
               rawUrl,
-              normalizedUrl: rawUrl,
-              label: '检测到 IG 分享短链',
-              warn: true
+              normalizedUrl: `https://www.instagram.com/share/${igShare[1] ? igShare[1].toLowerCase() + '/' : ''}${igShare[2]}`,
+              label: '检测到 IG 分享短链'
             };
           }
 
@@ -3252,17 +3254,6 @@
             badge: '短链接提示',
             title: '请使用展开后的完整推文链接',
             desc: '检测到 t.co 短链接，浏览器因跨域限制无法自动追踪它的跳转地址。请在推特中点击「分享 → 复制链接」获取包含 /status/数字 的完整链接。',
-            rawUrl: target.rawUrl,
-            warn: true
-          });
-          return;
-        }
-
-        if (target.platform === 'ig_share') {
-          showNotice({
-            badge: '分享短链提示',
-            title: '请粘贴包含 /p/ 或 /reel/ 的完整链接',
-            desc: '检测到 Instagram /share/ 短链，纯前端无法自动跳转展开。请在浏览器打开一次后复制地址栏中的完整链接。',
             rawUrl: target.rawUrl,
             warn: true
           });

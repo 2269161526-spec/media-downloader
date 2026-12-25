@@ -54,11 +54,11 @@ async function fetchText(url, opts = {}) {
   return { res, text, finalUrl: res.url || url };
 }
 
-async function resolveUrl(url) {
+async function resolveUrl(url, ua) {
   try {
     const res = await fetch(url, {
       redirect: "follow",
-      headers: { "User-Agent": UA_MOBILE, "Accept-Language": "zh-CN,zh;q=0.9" },
+      headers: { "User-Agent": ua || UA_MOBILE, "Accept-Language": "zh-CN,zh;q=0.9" },
     });
     // drain a little so the connection can close cleanly
     try { await res.body?.cancel(); } catch (e) {}
@@ -373,61 +373,223 @@ async function parseDouyin(origin, rawUrl) {
 }
 
 /* ---------------- Instagram ---------------- */
-async function parseInstagram(origin, rawUrl) {
-  const codeMatch = rawUrl.match(/instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
-  if (!codeMatch) throw new Error("没有从链接里找到 IG 帖子编号，请粘贴帖子/Reels 的完整链接。");
-  const code = codeMatch[1];
+// Public pages only, no cookies / login bypass. Same pattern as Threads:
+// share short links (/share/<code>) redirect to /p/<code>/ or /reel/<code>/,
+// and crawler UAs usually get og tags plus the embedded post JSON
+// (image_versions2 / video_versions / carousel_media), while desktop/mobile
+// often get a JS shell. Never return the og:image cover as media for a
+// video post — that is the "video downloads as a picture" bug.
+function igSegment(html, code) {
+  const needle = `"code":"${code}"`;
+  let idx = -1;
+  let from = 0;
+  // The target post object has "taken_at" right after its code; earlier
+  // mentions (chaining/related lists) do not.
+  while (true) {
+    const i = html.indexOf(needle, from);
+    if (i < 0) break;
+    if (html.slice(i, i + 300).includes('"taken_at"')) { idx = i; break; }
+    if (idx < 0) idx = i;
+    from = i + needle.length;
+  }
+  if (idx < 0) return "";
+  // Owner/user object sits just before "code".
+  const start = Math.max(0, idx - 4000);
+  let end = Math.min(html.length, idx + 500000);
+  const commentsAt = html.indexOf('"comments_connection"', idx);
+  if (commentsAt > idx && commentsAt < end) end = commentsAt;
+  return html.slice(start, end);
+}
 
-  // 1) embed page (works for some public posts without login)
-  const { text: html } = await fetchText(
-    `https://www.instagram.com/p/${code}/embed/captioned/`,
-    { ua: UA_DESKTOP, referer: "https://www.instagram.com/" }
-  );
+function igFirstCandidate(seg) {
+  const m = seg.match(/"candidates":\[\{"url":"([^"]+)"/);
+  return m ? cleanMediaUrl(m[1]) : "";
+}
+
+function extractIgEmbedded(origin, html, code) {
+  const seg = igSegment(html, code);
+  if (!seg) return null;
+  // Fields after the target "code" belong to this post; the 4000 chars
+  // before it are only for the owner object.
+  const afterCode = seg.slice(seg.indexOf(`"code":"${code}"`));
+  const mediaTypeM = afterCode.match(/"media_type":(\d+)/);
+  const mediaType = mediaTypeM ? Number(mediaTypeM[1]) : 0;
+
   const media = [];
-  const seen = new Set();
-  const pushVideo = (u, thumb) => {
-    const clean = decodeHtml(u);
-    if (clean && !seen.has(clean)) { seen.add(clean); media.push(videoItem(origin, clean, { thumbnail: thumb || "" })); }
-  };
-  const pushImage = (u) => {
-    const clean = decodeHtml(u);
-    if (clean && !seen.has(clean)) { seen.add(clean); media.push(imgItem(origin, clean)); }
-  };
-
-  for (const m of html.matchAll(/"video_url":"([^"]+)"/g)) pushVideo(m[1]);
-  const ogVideo = ogMeta(html, "og:video") || ogMeta(html, "og:video:secure_url");
-  if (ogVideo) pushVideo(ogVideo, ogMeta(html, "og:image"));
-  if (!media.length) {
-    for (const m of html.matchAll(/"display_url":"([^"]+)"/g)) pushImage(m[1]);
+  const carouselAt = afterCode.indexOf('"carousel_media":[');
+  if (carouselAt >= 0 && mediaType === 8) {
+    let sub = afterCode.slice(carouselAt);
+    const capAt = sub.indexOf('"caption":{');
+    if (capAt > 0) sub = sub.slice(0, capAt);
+    const blocks = [];
+    for (const m of sub.matchAll(/"candidates":\[\{"url":"([^"]+)"/g))
+      blocks.push({ at: m.index, kind: "image", url: cleanMediaUrl(m[1]) });
+    for (const m of sub.matchAll(/"video_versions":\[/g)) {
+      const rest = sub.slice(m.index + m[0].length);
+      const cut = rest.search(/"image_versions2"|"video_versions"/);
+      blocks.push({ at: m.index, kind: "video", variants: videoVariants(cut > 0 ? rest.slice(0, cut) : rest) });
+    }
+    blocks.sort((a, b) => a.at - b.at);
+    const seenNames = new Set();
+    for (const b of blocks) {
+      if (b.kind === "image") {
+        const name = (b.url.split("/").pop() || "").split("?")[0];
+        if (name && seenNames.has(name)) continue;
+        if (name) seenNames.add(name);
+        media.push({ type: "image", url: b.url });
+      } else if (b.variants.length) {
+        const thumb = media.length && media[media.length - 1].type === "image"
+          ? media.pop().url : "";
+        media.push({ type: "video", url: b.variants[0].url, variants: b.variants, thumbnail: thumb });
+      }
+    }
+  } else {
+    const variants = afterCode.includes('"video_versions"') ? videoVariants(afterCode) : [];
+    if (variants.length) {
+      media.push({ type: "video", url: variants[0].url, variants, thumbnail: igFirstCandidate(afterCode) });
+    } else if (mediaType !== 2) {
+      // media_type 2 = video: its image candidate is only the cover.
+      const img = igFirstCandidate(afterCode);
+      if (img) media.push({ type: "image", url: img });
+    }
   }
-  if (!media.length) {
-    const ogImage = ogMeta(html, "og:image");
-    if (ogImage) pushImage(ogImage);
-  }
+  if (!media.length) return null;
 
-  let authorName = "Instagram";
-  let text = ogMeta(html, "og:title") || "";
-  const userMatch = html.match(/"username":"([^"]+)"/);
-  if (userMatch) authorName = userMatch[1];
-
-  // A reel/tv link (or og:type=video) with only images means we got the
-  // cover, not the video — fail honestly instead of saving the cover.
-  const ogType = ogMeta(html, "og:type");
-  if (!media.some((m) => m.type === "video") &&
-      (/\/(reel|reels|tv)\//.test(rawUrl) || /video/i.test(ogType))) {
-    throw new Error("IG 这次只返回了视频封面、没返回视频本身，为避免把封面当成视频下错，请稍后再试。");
-  }
-  if (!media.length) {
-    throw new Error("IG 要求登录后才能查看这条帖子，公开页面拿不到媒体，暂时解析不了。私密账号和快拍也下不了。");
+  const userM = seg.match(/"username":"([^"]+)"/);
+  const nameM = seg.match(/"full_name":"([^"]*)"/);
+  const picM = seg.match(/"profile_pic_url":"([^"]+)"/) || seg.match(/"profile_image_uri":"([^"]+)"/);
+  const capM = afterCode.match(/"caption":\{[^{}]*?"text":"((?:[^"\\]|\\.)*)"/);
+  let caption = "";
+  if (capM) {
+    try { caption = JSON.parse(`"${capM[1]}"`); } catch (e) { caption = capM[1]; }
   }
   return {
-    authorName,
-    authorHandle: authorName,
-    authorAvatar: "",
-    text,
-    postId: code,
-    media: media.slice(0, 20),
+    authorName: (nameM && nameM[1]) || (userM && userM[1]) || "Instagram",
+    authorHandle: userM ? userM[1] : "instagram",
+    authorAvatar: picM ? proxyMedia(origin, cleanMediaUrl(picM[1])) : "",
+    text: caption,
+    media: media.slice(0, 20).map((m) => m.type === "video"
+      ? videoItem(origin, m.url, { variants: m.variants, thumbnail: m.thumbnail || "" })
+      : imgItem(origin, m.url)),
   };
+}
+
+async function parseInstagram(origin, rawUrl) {
+  let url = rawUrl;
+  // Share short links redirect to the canonical post/reel URL. Mobile UA
+  // follows the redirect; desktop often stays on the share page.
+  if (/instagram\.com\/share\/(?!(?:reel|reels|p|tv)\/)/i.test(url)) {
+    // Redirect serving is flaky per UA; try several in parallel.
+    for (let round = 0; round < 2 && /instagram\.com\/share\//i.test(url); round++) {
+      const finals = await Promise.all(
+        [UA_MOBILE, UA_GOOGLEBOT, UA_FB, UA_BINGBOT].map((ua) => resolveUrl(url, ua))
+      );
+      const hit = finals.find((u) => /instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|reels|tv)\//i.test(u));
+      if (hit) url = hit;
+    }
+  }
+  const codeMatch = url.match(/instagram\.com\/(?:share\/)?(?:[^/?#]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i)
+    || url.match(/instagram\.com\/share\/([A-Za-z0-9_-]+)/i);
+  if (!codeMatch) {
+    throw new Error("这条 IG 分享链接没能展开成帖子地址，可能已失效。链接本身已识别，可以复制原链接在 IG 里打开。");
+  }
+  const kind = codeMatch.length > 2 ? codeMatch[1].toLowerCase() : "";
+  const code = codeMatch.length > 2 ? codeMatch[2] : codeMatch[1];
+  const isVideoKind = kind === "reel" || kind === "reels" || kind === "tv";
+  const canonical = `https://www.instagram.com/${isVideoKind ? "reel" : "p"}/${code}/`;
+  const pCanonical = `https://www.instagram.com/p/${code}/`;
+
+  const en = { headers: { "Accept-Language": "en-US,en;q=0.9" } };
+  const batches = [
+    [[canonical, UA_GOOGLEBOT], [canonical, UA_FB], [canonical, UA_BINGBOT], [pCanonical, UA_GOOGLEBOT]],
+    [[canonical, UA_GOOGLEBOT_FULL], [pCanonical, UA_FB], [canonical, UA_MOBILE], [pCanonical, UA_BINGBOT]],
+    [[canonical, UA_GOOGLEBOT, en], [pCanonical, UA_GOOGLEBOT_FULL], [canonical + "?hl=en", UA_BINGBOT], [canonical, UA_FB, en]],
+  ];
+  let imageOnlyEmbedded = null;
+  let ogVideoFallback = null;
+  let ogImageFallback = null;
+  let sawOgImage = false;
+
+  for (let b = 0; b < batches.length; b++) {
+    const pages = await Promise.all(batches[b].map(async ([u, ua, extra]) => {
+      try {
+        const { text } = await fetchText(u, { ua, ...(extra || {}) });
+        return text || "";
+      } catch (e) { return ""; }
+    }));
+
+    for (const html of pages) {
+      if (!html) continue;
+      const embedded = extractIgEmbedded(origin, html, code);
+      if (embedded) {
+        if (embedded.media.some((m) => m.type === "video")) {
+          return { ...embedded, postId: code };
+        }
+        if (!imageOnlyEmbedded) imageOnlyEmbedded = embedded;
+      }
+      const ogVideo = cleanMediaUrl(ogMeta(html, "og:video") || ogMeta(html, "og:video:secure_url"));
+      if (ogVideo && !ogVideoFallback) {
+        ogVideoFallback = {
+          authorName: "Instagram", authorHandle: "instagram", authorAvatar: "",
+          text: ogMeta(html, "og:title") || "", postId: code,
+          media: [videoItem(origin, ogVideo, { thumbnail: cleanMediaUrl(ogMeta(html, "og:image")) })],
+        };
+      }
+      const ogImage = cleanMediaUrl(ogMeta(html, "og:image"));
+      if (ogImage) {
+        sawOgImage = true;
+        if (!ogImageFallback) {
+          ogImageFallback = {
+            authorName: "Instagram", authorHandle: "instagram", authorAvatar: "",
+            text: ogMeta(html, "og:title") || "", postId: code,
+            media: [imgItem(origin, ogImage)],
+          };
+        }
+      }
+    }
+
+    if (ogVideoFallback) return ogVideoFallback;
+    // Image-only embedded might be a genuine photo post or a video post
+    // whose video_versions were missing in that serving; give it another
+    // batch before trusting it. For reel/tv links never trust it.
+    if (imageOnlyEmbedded && !isVideoKind && b >= 1) {
+      return { ...imageOnlyEmbedded, postId: code };
+    }
+  }
+  if (imageOnlyEmbedded && !isVideoKind) return { ...imageOnlyEmbedded, postId: code };
+
+  // Embed page fallback (works for some public posts without login).
+  try {
+    const { text: html } = await fetchText(
+      `https://www.instagram.com/p/${code}/embed/captioned/`,
+      { ua: UA_DESKTOP, referer: "https://www.instagram.com/" }
+    );
+    const embedded = extractIgEmbedded(origin, html, code);
+    if (embedded && (embedded.media.some((m) => m.type === "video") || !isVideoKind)) {
+      return { ...embedded, postId: code };
+    }
+    const media = [];
+    const seen = new Set();
+    for (const m of html.matchAll(/"video_url":"([^"]+)"/g)) {
+      const clean = cleanMediaUrl(m[1]);
+      if (clean && !seen.has(clean)) { seen.add(clean); media.push(videoItem(origin, clean, {})); }
+    }
+    if (media.length) {
+      const userM = html.match(/"username":"([^"]+)"/);
+      return {
+        authorName: userM ? userM[1] : "Instagram",
+        authorHandle: userM ? userM[1] : "instagram",
+        authorAvatar: "", text: ogMeta(html, "og:title") || "",
+        postId: code, media: media.slice(0, 20),
+      };
+    }
+  } catch (e) {}
+
+  if (isVideoKind && sawOgImage) {
+    throw new Error("IG 这次只返回了视频封面、没返回视频本身，为避免把封面当成视频下错，请点「重新尝试」再解析一次。");
+  }
+  if (ogImageFallback && !isVideoKind) return ogImageFallback;
+  throw new Error("IG 要求登录后才能查看这条帖子，公开页面拿不到媒体，暂时解析不了。私密账号和快拍也下不了。链接本身已识别，可以复制原链接在 IG 里打开。");
 }
 
 /* ---------------- Threads ---------------- */
