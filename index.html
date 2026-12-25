@@ -1216,8 +1216,8 @@
       background: rgba(255, 255, 255, 0.72);
       border: 1px solid rgba(236, 116, 159, 0.18);
       border-radius: var(--radius-md, 18px);
-      padding: 12px 14px;
-      margin: 0 0 14px;
+      padding: 10px 12px;
+      margin: 14px 0 0;
       box-shadow: 0 6px 18px rgba(236, 116, 159, 0.10);
     }
     .quota-head {
@@ -1225,19 +1225,19 @@
       justify-content: space-between;
       align-items: baseline;
       gap: 10px;
-      font-size: 13px;
+      font-size: 11.5px;
       font-weight: 700;
       color: var(--text-main);
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
     .quota-note {
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 600;
       color: var(--text-muted, #a08a96);
       white-space: nowrap;
     }
     .quota-track {
-      height: 12px;
+      height: 6px;
       border-radius: 999px;
       background: #f9d7e4;
       overflow: hidden;
@@ -1251,8 +1251,8 @@
       transition: width 0.5s ease;
     }
     .quota-text {
-      margin-top: 8px;
-      font-size: 12.5px;
+      margin-top: 6px;
+      font-size: 11px;
       color: var(--text-sub);
     }
     .quota-text strong { color: #e05c8c; }
@@ -1292,16 +1292,6 @@
         </nav>
       </div>
     </header>
-
-    <!-- Domestic helper monthly traffic total (all users combined) -->
-    <section class="quota-card" aria-label="国内小助手本月总流量">
-      <div class="quota-head">
-        <span>国内小助手本月总流量</span>
-        <span class="quota-note">所有人合计</span>
-      </div>
-      <div class="quota-track"><div class="quota-fill" id="quotaFill"></div></div>
-      <div class="quota-text" id="quotaText">已用 0 MB / 20 GB · 还剩 <strong>20.00 GB</strong></div>
-    </section>
 
     <!-- Main Parse View -->
     <main id="parseView">
@@ -1373,7 +1363,7 @@
           <strong>各平台纯前端解析说明：</strong>
           <ul>
             <li><strong>推特 / X（直连可用）：</strong>通过公开接口直接解析原图（<code>?name=orig</code>）与多画质视频，失败自动切备用接口。</li>
-            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置解析小助手，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
+            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置云端解析服务器，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
             <li><strong>暂不支持：</strong>私密账号（锁推 / 私密帖）、已删除内容以及 IG 快拍（Stories）。</li>
             <li><strong>手机保存：</strong>下载直接抓取文件流并触发保存，同时提供「点此手动保存」与「系统分享 / 存相册」备用按钮。</li>
           </ul>
@@ -1445,6 +1435,17 @@
         <div class="media-grid" id="mediaGrid"></div>
       </section>
     </main>
+
+    <!-- Cloud server monthly traffic total (all users combined) -->
+    <section class="quota-card" aria-label="云端服务器本月总流量">
+      <div class="quota-head">
+        <span>云端服务器本月总流量</span>
+        <span class="quota-note">所有人合计</span>
+      </div>
+      <div class="quota-track"><div class="quota-fill" id="quotaFill"></div></div>
+      <div class="quota-text" id="quotaText">已用 0 MB / 20 GB · 还剩 <strong>20.00 GB</strong></div>
+    </section>
+
 
     <!-- History View -->
     <section class="card history-view" id="historyView">
@@ -1724,7 +1725,7 @@
         return state.proxyUrl;
       }
       function backendName(endpoint) {
-        return endpoint && endpoint === state.cnProxyUrl ? '国内小助手' : '海外小助手';
+        return endpoint && endpoint === state.cnProxyUrl ? '国内云端服务器' : '海外云端服务器';
       }
 
       // Clipboard copy with execCommand fallback
@@ -2622,8 +2623,8 @@
         } catch (err) {
           throw {
             badge: '自定义后端连接失败',
-            title: '无法连接到解析小助手',
-            desc: '小助手暂时连不上，请稍后再试一次。',
+            title: '无法连接到云端服务器',
+            desc: '云端服务器暂时连不上，请稍后再试一次。',
             rawUrl: target.rawUrl,
             warn: false
           };
