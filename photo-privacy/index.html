@@ -487,7 +487,7 @@
           if (r.verified) {
             var text = '复查结果：已无定位 / 拍摄时间 / 型号 · 清理后 ' +
               formatBytes(r.cleanedSize);
-            if (r.savedBytes > 0) text += '（去掉 ' + formatBytes(r.savedBytes) + ' 隐藏信息）';
+            if (r.savedBytes > 0) text += '（去掉 ' + formatBytes(r.savedBytes) + ' 元数据）';
             text += ' · 下载文件名 ' + item.cleanedName;
             main.appendChild(el('div', 'verify-box', text));
           } else {
