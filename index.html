@@ -2782,7 +2782,7 @@
       }
 
       // Blob Download with real streaming progress
-      async function downloadMediaBlob(url, filename, onProgress) {
+      async function downloadMediaBlob(url, filename, onProgress, expectedType) {
         let response;
         try {
           response = await fetch(url, { mode: 'cors' });
@@ -2797,6 +2797,15 @@
         const contentLengthHeader = response.headers.get('content-length');
         const total = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
         const contentType = response.headers.get('content-type') || '';
+
+        // Guard against cover-masquerade: if a video was requested but the
+        // server sent an image (thumbnail/cover), refuse to save it as mp4.
+        if (expectedType === 'video' && /^image\//i.test(contentType)) {
+          throw new Error('拿到的是封面图不是视频，已拦下避免下错，请重新解析再试');
+        }
+        if (expectedType === 'image' && /^video\//i.test(contentType)) {
+          throw new Error('拿到的文件类型和图片对不上，已拦下避免下错，请重新解析再试');
+        }
 
         let blob;
         if (response.body && typeof response.body.getReader === 'function') {
@@ -3116,7 +3125,7 @@
               progBar.classList.add('indeterminate');
               statusText.textContent = `正在下载… 已获取 ${formatBytes(loaded)}`;
             }
-          });
+          }, isImage ? 'image' : 'video');
 
           state.blobCache[idx] = { blobUrl: result.blobUrl, blob: result.blob, filename };
 

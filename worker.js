@@ -134,10 +134,23 @@ async function parseBilibili(origin, rawUrl) {
   const idParam = bv ? `bvid=${bv[0]}` : `aid=${av[1]}`;
   const referer = `https://www.bilibili.com/video/${bv ? bv[0] : "av" + av[1]}`;
 
-  const pageRes = await fetch(`https://api.bilibili.com/x/player/pagelist?${idParam}`, {
-    headers: { "User-Agent": UA_DESKTOP, Referer: "https://www.bilibili.com/" },
-  });
-  const pageJson = await pageRes.json().catch(() => null);
+  // Bilibili occasionally answers 412 (risk control) to datacenter egress;
+  // retry a few times rotating UA before giving up.
+  let pageRes = null;
+  let pageJson = null;
+  for (const ua of [UA_DESKTOP, UA_MOBILE, UA_DESKTOP, UA_MOBILE]) {
+    pageRes = await fetch(`https://api.bilibili.com/x/player/pagelist?${idParam}`, {
+      headers: {
+        "User-Agent": ua,
+        Referer: "https://www.bilibili.com/",
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+      },
+    });
+    pageJson = await pageRes.json().catch(() => null);
+    if (pageJson && pageJson.code === 0 && pageJson.data?.length) break;
+    if (pageRes.status !== 412 && pageRes.status !== 403) break;
+  }
   if (!pageJson || pageJson.code !== 0 || !pageJson.data?.length) {
     throw new Error(`B站接口没有返回视频信息（${pageJson?.message || "HTTP " + pageRes.status}），视频可能已删除或需要登录。`);
   }
@@ -226,21 +239,24 @@ async function parseXiaohongshu(origin, rawUrl) {
     }
   }
   if (!note) {
-    // og fallback: at least the cover image
-    const img = ogMeta(html, "og:image");
-    const title = ogMeta(html, "og:title");
-    if (img && !/login|登录/i.test(title) && !/fe-platform/.test(img) && !/\/login/.test(finalUrl)) {
-      return {
-        authorName: "小红书",
-        authorHandle: "xiaohongshu",
-        authorAvatar: "",
-        text: title,
-        postId: (finalUrl.match(/explore\/([0-9a-f]{24})/) || [])[1] || "",
-        media: [imgItem(origin, img)],
-      };
-    }
+    // Retry once with a desktop UA; serving is occasionally flaky.
+    try {
+      const retry = await fetchText(url, { ua: UA_DESKTOP });
+      const retryState = extractInitialState(retry.text);
+      const retryMap = retryState?.note?.noteDetailMap || {};
+      note = retryState?.noteData?.data?.noteData || null;
+      if (!note) {
+        for (const k of Object.keys(retryMap)) {
+          if (retryMap[k]?.note) { note = retryMap[k].note; break; }
+        }
+      }
+    } catch (e) {}
+  }
+  if (!note) {
+    // Never return og:image here: for a video note that is just the cover,
+    // and downloading it looks like "the video saved as a picture".
     throw new Error(
-      "小红书没有返回笔记内容，链接里的 xsec_token 可能已过期或需要登录。请在小红书 App 里重新复制分享链接再试。"
+      "小红书没有返回笔记内容（只拿到了封面，为避免下错没有当成原文件），链接里的 xsec_token 可能已过期或需要登录。请在小红书 App 里重新复制分享链接再试。"
     );
   }
   const media = [];
@@ -394,6 +410,13 @@ async function parseInstagram(origin, rawUrl) {
   const userMatch = html.match(/"username":"([^"]+)"/);
   if (userMatch) authorName = userMatch[1];
 
+  // A reel/tv link (or og:type=video) with only images means we got the
+  // cover, not the video — fail honestly instead of saving the cover.
+  const ogType = ogMeta(html, "og:type");
+  if (!media.some((m) => m.type === "video") &&
+      (/\/(reel|reels|tv)\//.test(rawUrl) || /video/i.test(ogType))) {
+    throw new Error("IG 这次只返回了视频封面、没返回视频本身，为避免把封面当成视频下错，请稍后再试。");
+  }
   if (!media.length) {
     throw new Error("IG 要求登录后才能查看这条帖子，公开页面拿不到媒体，暂时解析不了。私密账号和快拍也下不了。");
   }
@@ -412,12 +435,12 @@ async function parseInstagram(origin, rawUrl) {
 // shells per UA: crawler UAs (Googlebot / facebookexternalhit) usually get
 // og tags and often the embedded post JSON; desktop/mobile often get a JS
 // shell. Try several, prefer embedded media, fall back to og tags.
-const UA_CRAWLERS = [
-  "Googlebot/2.1 (+http://www.google.com/bot.html)",
-  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
-  UA_MOBILE,
-  UA_DESKTOP,
-];
+const UA_GOOGLEBOT = "Googlebot/2.1 (+http://www.google.com/bot.html)";
+const UA_GOOGLEBOT_FULL =
+  "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+const UA_BINGBOT =
+  "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)";
+const UA_FB = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 function cleanMediaUrl(u) {
   if (!u) return "";
@@ -550,37 +573,66 @@ async function parseThreads(origin, rawUrl) {
     ? `https://www.threads.com/@${handle}/post/${postCode}`
     : `https://www.threads.com/t/${postCode}`;
 
-  let ogFallback = null;
-  for (const ua of UA_CRAWLERS) {
-    let html = "";
-    try {
-      ({ text: html } = await fetchText(canonical, { ua }));
-    } catch (e) { continue; }
-    if (!html) continue;
+  // Threads serving is flaky per request: the same URL sometimes returns
+  // the embedded post JSON (real media) and sometimes only og tags, where
+  // og:image is the video COVER (with play overlay). Returning that cover
+  // as an image download is exactly the "video downloads as a picture"
+  // bug, so: fetch in parallel batches with several crawler UAs / hosts,
+  // prefer embedded media containing a video, and never fall back to
+  // og:image alone.
+  const netCanonical = canonical.replace("www.threads.com", "www.threads.net");
+  const en = { headers: { "Accept-Language": "en-US,en;q=0.9" } };
+  const batches = [
+    [[canonical, UA_GOOGLEBOT], [canonical, UA_BINGBOT], [netCanonical, UA_GOOGLEBOT], [canonical, UA_FB]],
+    [[canonical, UA_GOOGLEBOT_FULL], [netCanonical, UA_BINGBOT], [canonical, UA_MOBILE], [canonical, UA_DESKTOP]],
+    [[netCanonical, UA_GOOGLEBOT_FULL], [canonical, UA_GOOGLEBOT, en], [canonical + "?hl=en", UA_BINGBOT], [netCanonical, UA_FB]],
+    [[canonical + "/", UA_GOOGLEBOT], [netCanonical + "?hl=en", UA_GOOGLEBOT_FULL], [canonical, UA_BINGBOT, en], [canonical, UA_GOOGLEBOT]],
+    [[canonical, UA_GOOGLEBOT_FULL, en], [netCanonical, UA_BINGBOT, en], [canonical + "?xmt=AQG0", UA_GOOGLEBOT], [netCanonical, UA_MOBILE]],
+  ];
+  let imageOnlyEmbedded = null;
+  let ogVideoFallback = null;
+  let sawOgImage = false;
 
-    const embedded = extractThreadsEmbedded(origin, html, postCode);
-    if (embedded) return { ...embedded, postId: postCode };
+  for (let b = 0; b < batches.length; b++) {
+    const pages = await Promise.all(batches[b].map(async ([u, ua, extra]) => {
+      try {
+        const { text } = await fetchText(u, { ua, ...(extra || {}) });
+        return text || "";
+      } catch (e) { return ""; }
+    }));
 
-    if (!ogFallback) {
+    for (const html of pages) {
+      if (!html) continue;
+      const embedded = extractThreadsEmbedded(origin, html, postCode);
+      if (embedded) {
+        if (embedded.media.some((m) => m.type === "video")) {
+          return { ...embedded, postId: postCode };
+        }
+        if (!imageOnlyEmbedded) imageOnlyEmbedded = embedded;
+      }
       const ogVideo = cleanMediaUrl(ogMeta(html, "og:video") || ogMeta(html, "og:video:secure_url"));
-      const ogImage = cleanMediaUrl(ogMeta(html, "og:image"));
-      const title = ogMeta(html, "og:title") || ogMeta(html, "og:description") || "";
-      if (ogVideo) {
-        ogFallback = {
+      if (ogVideo && !ogVideoFallback) {
+        ogVideoFallback = {
           authorName: handle || "Threads", authorHandle: handle || "threads",
-          authorAvatar: "", text: title, postId: postCode,
-          media: [videoItem(origin, ogVideo, { thumbnail: ogImage })],
-        };
-      } else if (ogImage && /cdninstagram|fbcdn/.test(ogImage)) {
-        ogFallback = {
-          authorName: handle || "Threads", authorHandle: handle || "threads",
-          authorAvatar: "", text: title, postId: postCode,
-          media: [imgItem(origin, ogImage)],
+          authorAvatar: "", text: ogMeta(html, "og:description") || ogMeta(html, "og:title") || "",
+          postId: postCode,
+          media: [videoItem(origin, ogVideo, { thumbnail: cleanMediaUrl(ogMeta(html, "og:image")) })],
         };
       }
+      if (ogMeta(html, "og:image")) sawOgImage = true;
     }
+
+    // A real video (embedded or og:video) wins immediately. An image-only
+    // embedded result might be a genuine photo post OR a video post whose
+    // video_versions were missing in that serving, so give it one more
+    // batch to look for a video before trusting it.
+    if (ogVideoFallback) return ogVideoFallback;
+    if (imageOnlyEmbedded && b >= 1) return { ...imageOnlyEmbedded, postId: postCode };
   }
-  if (ogFallback) return ogFallback;
+  if (imageOnlyEmbedded) return { ...imageOnlyEmbedded, postId: postCode };
+  if (sawOgImage) {
+    throw new Error("这次 Threads 只返回了封面图、没返回原文件，为避免把带播放符号的封面当成视频下错，请点「重新尝试」再解析一次。");
+  }
   throw new Error("Threads 要求登录或没有返回这条帖子的媒体（帖子可能私密或已删除），暂时解析不了。链接本身已识别，可以复制原链接在 Threads 里打开。");
 }
 
