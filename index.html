@@ -3223,17 +3223,20 @@
         if (liveCount > 0) countParts.push(`${liveCount} 个实况视频`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
         if (audCount > 0) countParts.push(`${audCount} 个MP3音频`);
-        el.resMediaCount.textContent = `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
+        el.resMediaCount.textContent = liveCount > 0 ? `${liveCount} 张实况图（封面可手动存，一键只下实况视频）` : `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
         el.batchStatus.textContent = fromHistory
           ? '来自本地历史记录，若链接过期可点「重新解析」'
           : '点击下方按钮直接保存原文件到手机';
 
         el.btnDownloadAll.disabled = post.media.length === 0;
+        el.btnDownloadAll.lastChild.textContent = liveCount > 0 ? '一键下载实况' : '全部下载';
         el.btnDownloadAll.style.display = post.media.length > 1 ? 'inline-flex' : 'none';
 
         // Render Media Cards
         el.mediaGrid.innerHTML = '';
         post.media.forEach((item, idx) => {
+          // Live photo pair: cover image card merged into live card
+          if (item.type === 'image' && post.media[idx + 1]?.livePhoto) return;
           const card = document.createElement('article');
           card.className = 'media-item';
           card.dataset.index = String(idx);
@@ -3311,7 +3314,7 @@
             ? '原图质量'
             : isAudio
               ? (item.title ? `🎵 ${item.title}` : `${(item.ext || 'mp3').toUpperCase()}音频（背景音乐）`)
-              : item.livePhoto ? '实况图动图部分 · 无水印'
+              : item.livePhoto ? '实况视频 · 右下角带小红书角标'
               : (activeVariant ? `当前画质：${activeVariant.label}` : 'MP4 视频');
 
           // Quality switcher for videos with >1 variant
@@ -3362,6 +3365,14 @@
           dlBtn.textContent = isImage ? '下载原图' : isAudio ? `下载${(item.ext || 'mp3').toUpperCase()}音频` : item.livePhoto ? '下载实况视频' : '下载视频';
 
           metaRow.appendChild(fileInfo);
+          if (item.livePhoto && post.media[idx - 1]?.type === 'image') {
+            const coverBtn = document.createElement('button');
+            coverBtn.type = 'button';
+            coverBtn.className = 'btn btn-ghost btn-sm';
+            coverBtn.textContent = '存封面图';
+            coverBtn.addEventListener('click', () => triggerSingleDownload(idx - 1, idx));
+            metaRow.appendChild(coverBtn);
+          }
           metaRow.appendChild(dlBtn);
           footer.appendChild(metaRow);
 
@@ -3397,7 +3408,7 @@
         });
       }
 
-      async function triggerSingleDownload(idx) {
+      async function triggerSingleDownload(idx, uiIdx = idx) {
         const post = state.currentPost;
         if (!post || !post.media[idx]) return false;
 
@@ -3410,11 +3421,11 @@
         const targetUrl = (isImage || isAudio) ? item.url : (variant ? variant.url : item.url);
         const filename = buildDownloadFilename(post, item, idx, variant);
 
-        const dlBtn = el.mediaGrid.querySelector(`[data-dl-btn="${idx}"]`);
-        const progWrap = el.mediaGrid.querySelector(`[data-prog-wrap="${idx}"]`);
-        const progBar = el.mediaGrid.querySelector(`[data-prog-bar="${idx}"]`);
-        const statusText = el.mediaGrid.querySelector(`[data-status-text="${idx}"]`);
-        const fallbackRow = el.mediaGrid.querySelector(`[data-fallback-row="${idx}"]`);
+        const dlBtn = el.mediaGrid.querySelector(`[data-dl-btn="${uiIdx}"]`);
+        const progWrap = el.mediaGrid.querySelector(`[data-prog-wrap="${uiIdx}"]`);
+        const progBar = el.mediaGrid.querySelector(`[data-prog-bar="${uiIdx}"]`);
+        const statusText = el.mediaGrid.querySelector(`[data-status-text="${uiIdx}"]`);
+        const fallbackRow = el.mediaGrid.querySelector(`[data-fallback-row="${uiIdx}"]`);
 
         if (!dlBtn || !progWrap || !progBar || !statusText) return false;
 
@@ -3525,14 +3536,16 @@
 
         state.isBatchDownloading = true;
         el.btnDownloadAll.disabled = true;
-        const total = post.media.length;
+        const liveIdx = post.media.map((m, i) => m.livePhoto ? i : -1).filter(i => i >= 0);
+        const targets = liveIdx.length ? liveIdx : post.media.map((_, i) => i);
+        const total = targets.length;
         let successCount = 0;
         let failCount = 0;
 
         for (let i = 0; i < total; i++) {
           el.btnDownloadAll.textContent = `下载中 ${i + 1}/${total}`;
           el.batchStatus.textContent = `正在保存第 ${i + 1} / ${total} 个文件…`;
-          const ok = await triggerSingleDownload(i);
+          const ok = await triggerSingleDownload(targets[i]);
           if (ok) successCount++;
           else failCount++;
 
@@ -3543,7 +3556,7 @@
 
         state.isBatchDownloading = false;
         el.btnDownloadAll.disabled = false;
-        el.btnDownloadAll.textContent = '全部下载';
+        el.btnDownloadAll.lastChild.textContent = liveIdx.length ? '一键下载实况' : '全部下载';
 
         if (failCount === 0) {
           el.batchStatus.textContent = `全部 ${successCount} 个文件已触发保存`;
@@ -3841,6 +3854,13 @@
       el.btnClearInput.addEventListener('click', () => {
         el.linkInput.value = '';
         updateInputDetection();
+        // Clear parsed results too, back to home (quota bar reappears)
+        state.currentPost = null;
+        state.selectedQualities = {};
+        el.resultSection.classList.remove('show');
+        el.mediaGrid.innerHTML = '';
+        if (typeof updateQuotaVisibility === 'function') updateQuotaVisibility();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
         el.linkInput.focus();
       });
 

@@ -678,7 +678,7 @@ async function xhsOriginVideo(note) {
 
 // Live photos: imageList entries with livePhoto:true carry the motion
 // component in im.stream.h264[].masterUrl (streamDesc WEB_LIVEPHOTO_*,
-// rednotecdn MP4, frame-checked no corner watermark). Probe candidates
+// rednotecdn MP4; frame-checked: small Xiaohongshu badge burned into bottom-right, no unwatermarked variant exists in note data (only WEB_LIVEPHOTO_19 h264; other hosts serve identical file)). Probe candidates
 // (master + backups, h264 first for compatibility) and only return one
 // that serves real MP4 bytes.
 async function xhsLivePhotoVideo(im) {
@@ -821,7 +821,7 @@ async function parseXiaohongshu(origin, rawUrl) {
       const live = lives[i];
       if (live) {
         media.push(videoItem(origin, live.url, {
-          variants: [{ url: live.url, label: '实况视频 · 无水印', width: live.width, height: live.height }],
+          variants: [{ url: live.url, label: '实况视频', width: live.width, height: live.height }],
           thumbnail: originals[i],
           width: live.width,
           height: live.height,
