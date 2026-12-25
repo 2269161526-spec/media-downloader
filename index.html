@@ -1415,11 +1415,11 @@
     <div class="confirm-box" style="max-width:390px;text-align:left;">
       <h3 style="text-align:center;margin-bottom:10px;">自定义解析后端（可选）</h3>
       <div class="settings-hint">
-        <strong>为什么需要它？</strong><br />
-        X（推特）无需配置即可直接解析。Instagram、Threads、抖音、哔哩哔哩和小红书在纯静态网页中会被跨域（CORS）、防盗链或反爬签名拦截。<br /><br />
-        如果你部署了自己的解析接口（如 Cloudflare Worker 或自建 Cobalt 实例），可把接口 URL 填在下方，页面会自动将非 X 链接发往你的后端解析。
+        <strong>两个小助手，分工不同：</strong><br />
+        国内链接（小红书 / 抖音 / 哔哩哔哩）走<strong>国内小助手</strong>，海外链接（Instagram / 脆 Threads）走<strong>海外小助手</strong>；X（推特）页面自己解析，下载时走海外小助手转拿。<br /><br />
+        国内小助手还没填时，国内链接会先走海外小助手（小红书可能被拦到登录页）。
       </div>
-      <label for="proxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px;color:var(--text-main);">后端接口地址（HTTPS）</label>
+      <label for="proxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px;color:var(--text-main);">海外小助手地址（IG / 脆等）</label>
       <input
         type="url"
         id="proxyUrlInput"
@@ -1428,7 +1428,7 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书专用，可选）</label>
+      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书 / 抖音 / B站，可选）</label>
       <input
         type="url"
         id="cnProxyUrlInput"
@@ -1437,7 +1437,7 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">小红书会拦海外服务器，填了国内小助手后，小红书链接会优先走它；留空则走上面的后端。</div>
+      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">填了之后，小红书、抖音、B站链接自动走国内小助手；留空则先走海外小助手。只填域名也可以，保存时会自动补 /api/parse。</div>
       <div class="btn-row" style="margin-top:6px;">
         <button type="button" class="btn btn-ghost btn-sm" id="btnClearProxy">清除</button>
         <button type="button" class="btn btn-soft btn-sm" id="btnCloseSettings">取消</button>
@@ -1647,6 +1647,27 @@
       function saveProxyUrl(url) {
         state.proxyUrl = (url || '').trim();
         saveSettings();
+      }
+
+      // Platform-based backend routing: domestic platforms prefer the
+      // domestic helper (Tencent SCF) when configured and fall back to the
+      // overseas helper; overseas platforms always use the overseas helper.
+      const DOMESTIC_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili'];
+      function backendFor(platform) {
+        if (DOMESTIC_PLATFORMS.includes(platform) && state.cnProxyUrl) return state.cnProxyUrl;
+        return state.proxyUrl;
+      }
+      function backendName(endpoint) {
+        return endpoint && endpoint === state.cnProxyUrl ? '国内小助手' : '海外小助手';
+      }
+      function normalizeCnUrl(url) {
+        const v = (url || '').trim().replace(/\/+$/, '');
+        if (!v) return '';
+        try {
+          const u = new URL(v);
+          if (!u.pathname || u.pathname === '/') return u.origin + '/api/parse';
+        } catch (e) {}
+        return v;
       }
 
       // Clipboard copy with execCommand fallback
@@ -2527,7 +2548,7 @@
         const endpoint = endpointOverride || state.proxyUrl;
         if (!endpoint) return null;
 
-        el.loadingSub.textContent = '正在通过自定义后端接口解析…';
+        el.loadingSub.textContent = `正在通过${backendName(endpoint)}解析…`;
         let res;
         try {
           res = await fetch(endpoint, {
@@ -2588,7 +2609,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: '自定义后端',
+            sourceApi: backendName(endpoint),
             postId: String(data.postId || target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: data.authorName || PLATFORM_NAMES[target.platform] || '作者',
@@ -2621,7 +2642,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: '自定义后端',
+            sourceApi: backendName(endpoint),
             postId: String(target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: PLATFORM_NAMES[target.platform] || '作者',
@@ -2641,7 +2662,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: '自定义后端',
+            sourceApi: backendName(endpoint),
             postId: String(target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: PLATFORM_NAMES[target.platform] || '作者',
@@ -2701,7 +2722,8 @@
       }
 
       async function parseBilibili(target) {
-        if (state.proxyUrl) return await parseViaCustomProxy(target);
+        const backend = backendFor('bilibili');
+        if (backend) return await parseViaCustomProxy(target, backend);
 
         if (target.isShort) {
           throw {
@@ -2763,7 +2785,8 @@
       }
 
       async function parseDouyin(target) {
-        if (state.proxyUrl) return await parseViaCustomProxy(target);
+        const backend = backendFor('douyin');
+        if (backend) return await parseViaCustomProxy(target, backend);
         throw {
           badge: '抖音跨域与反爬限制',
           title: '纯前端静态网页无法直接解析抖音视频/图文',
@@ -2774,10 +2797,9 @@
       }
 
       async function parseXiaohongshu(target) {
-        // Xiaohongshu login-walls overseas egress, so XHS prefers the
-        // domestic (Tencent SCF) backend when one is configured.
-        if (state.cnProxyUrl) return await parseViaCustomProxy(target, state.cnProxyUrl);
-        if (state.proxyUrl) return await parseViaCustomProxy(target);
+        // Domestic platforms prefer the domestic helper when configured.
+        const backend = backendFor('xiaohongshu');
+        if (backend) return await parseViaCustomProxy(target, backend);
         throw {
           badge: '小红书反爬与跨域限制',
           title: '纯前端静态网页无法直接解析小红书图文/视频',
@@ -2857,9 +2879,59 @@
         }
       }
 
+      // The domestic helper (Tencent SCF) caps a single response at ~6MB,
+      // so large files (e.g. Bilibili videos) are fetched from it in
+      // 4MB Range chunks and reassembled here. Overseas helper unchanged.
+      function isCnMediaUrl(url) {
+        try {
+          if (!state.cnProxyUrl) return false;
+          const u = new URL(url);
+          return u.pathname === '/api/media' && u.origin === new URL(state.cnProxyUrl).origin;
+        } catch (e) { return false; }
+      }
+      async function downloadCnChunked(url, filename, onProgress, expectedType) {
+        let probe;
+        try {
+          probe = await fetch(url, { mode: 'cors', headers: { Range: 'bytes=0-0' } });
+        } catch (err) { return null; }
+        if (probe.status !== 206) { try { await probe.body?.cancel(); } catch (e) {} return null; }
+        const range = probe.headers.get('content-range') || '';
+        const total = parseInt((range.split('/')[1] || '0'), 10);
+        const contentType = probe.headers.get('content-type') || '';
+        try { await probe.body?.cancel(); } catch (e) {}
+        if (!total || total <= 5 * 1024 * 1024) return null; // small: normal path
+        if (expectedType === 'video' && /^image\//i.test(contentType)) {
+          throw new Error('拿到的是封面图不是视频，已拦下避免下错，请重新解析再试');
+        }
+        const CHUNK = 4 * 1024 * 1024;
+        const chunks = [];
+        let loaded = 0;
+        for (let start = 0; start < total; start += CHUNK) {
+          const end = Math.min(start + CHUNK - 1, total - 1);
+          const res = await fetch(url, { mode: 'cors', headers: { Range: `bytes=${start}-${end}` } });
+          if (res.status !== 206) throw new Error(`分段下载失败（HTTP ${res.status}），请重新解析再试`);
+          const buf = await res.arrayBuffer();
+          if (!buf.byteLength) throw new Error('获取到的文件内容为空');
+          chunks.push(new Uint8Array(buf));
+          loaded += buf.byteLength;
+          if (onProgress) onProgress({ loaded, total, percent: Math.min(100, Math.round((loaded / total) * 100)) });
+        }
+        const blob = new Blob(chunks, { type: contentType || 'application/octet-stream' });
+        if (!blob.size) throw new Error('获取到的文件内容为空');
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        return { size: blob.size, blob, blobUrl };
+      }
+
       // Blob Download with real streaming progress
       async function downloadMediaBlob(url, filename, onProgress, expectedType) {
         url = mediaProxyUrl(url, filename);
+        if (isCnMediaUrl(url)) {
+          const chunked = await downloadCnChunked(url, filename, onProgress, expectedType);
+          if (chunked) return chunked;
+        }
         let response;
         try {
           response = await fetch(url, { mode: 'cors' });
@@ -3696,7 +3768,7 @@
 
       el.btnSaveSettings.addEventListener('click', () => {
         const val = el.proxyUrlInput.value.trim();
-        const cnVal = el.cnProxyUrlInput.value.trim();
+        const cnVal = normalizeCnUrl(el.cnProxyUrlInput.value);
         if ((val && !/^https:\/\//i.test(val)) || (cnVal && !/^https:\/\//i.test(cnVal))) {
           showToast('请输入以 https:// 开头的有效接口地址');
           return;
@@ -3704,7 +3776,7 @@
         state.cnProxyUrl = cnVal;
         saveProxyUrl(val);
         closeSettings();
-        showToast(val ? '已保存自定义解析后端' : '已切换为纯前端直连模式');
+        showToast((val || cnVal) ? '已保存小助手地址' : '已切换为纯前端直连模式');
       });
 
       document.addEventListener('keydown', (e) => {

@@ -1,5 +1,6 @@
-// 一键解析 · 小红书国内小助手 (Tencent Cloud SCF Web 函数, Node.js 18+)
-// POST /api/parse  {url, platform:"xiaohongshu"} -> {authorName, authorHandle, authorAvatar, text, postId, media:[...]}
+// 一键解析 · 国内小助手 (Tencent Cloud SCF Web 函数, Node.js 18+)
+// 国内平台：小红书 / 抖音 / 哔哩哔哩。海外平台（IG/脆/X）走 Cloudflare 海外小助手。
+// POST /api/parse  {url, platform} -> {authorName, authorHandle, authorAvatar, text, postId, media:[...]}
 // GET  /api/media?u=<encoded media url>&name=<filename> -> proxied file with CORS + Content-Disposition
 // Only public pages are used. No cookies from the user, no login bypass.
 // Runs as a plain HTTP server on 0.0.0.0:9000 (SCF Web function contract).
@@ -120,6 +121,338 @@ function videoItem(origin, url, extra = {}) {
     height: extra.height || variants[0].height || 0,
     ext: 'mp4',
   };
+}
+
+async function resolveUrl(url, ua) {
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      headers: { "User-Agent": ua || UA_MOBILE, "Accept-Language": "zh-CN,zh;q=0.9" },
+    });
+    // drain a little so the connection can close cleanly
+    try { await res.body?.cancel(); } catch (e) {}
+    return res.url || url;
+  } catch (e) {
+    return url;
+  }
+}
+
+function ogMeta(html, prop) {
+  const patterns = [
+    new RegExp(`<meta[^>]+property=["']${prop}["'][^>]+content=["']([^"']*)["']`, "i"),
+    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+property=["']${prop}["']`, "i"),
+    new RegExp(`<meta[^>]+name=["']${prop}["'][^>]+content=["']([^"']*)["']`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m) return decodeHtml(m[1]);
+  }
+  return "";
+}
+
+function audioItem(origin, url, extra = {}) {
+  const clean = url.startsWith("//") ? "https:" + url : url;
+  return {
+    type: "audio",
+    url: proxyMedia(origin, clean),
+    thumbnail: extra.thumbnail ? proxyMedia(origin, extra.thumbnail) : "",
+    title: extra.title || "",
+    author: extra.author || "",
+    duration: extra.duration || 0,
+    ext: extra.ext || "mp3",
+  };
+}
+
+/* ---------------- Bilibili ---------------- */
+async function parseBilibili(origin, rawUrl) {
+  let url = rawUrl;
+  if (/b23\.tv|bili2233\.cn/i.test(url)) url = await resolveUrl(url);
+  const bv = url.match(/BV[0-9A-Za-z]{10}/);
+  const av = url.match(/\/video\/av(\d+)/i) || url.match(/[?&]aid=(\d+)/);
+  if (!bv && !av) throw new Error("没有从链接里找到 B站视频编号（BV号），请粘贴完整的视频链接。");
+  const idParam = bv ? `bvid=${bv[0]}` : `aid=${av[1]}`;
+  const referer = `https://www.bilibili.com/video/${bv ? bv[0] : "av" + av[1]}`;
+
+  // Bilibili occasionally answers 412 (risk control) to datacenter egress;
+  // retry a few times rotating UA before giving up.
+  let pageRes = null;
+  let pageJson = null;
+  for (const ua of [UA_DESKTOP, UA_MOBILE, UA_DESKTOP, UA_MOBILE]) {
+    pageRes = await fetch(`https://api.bilibili.com/x/player/pagelist?${idParam}`, {
+      headers: {
+        "User-Agent": ua,
+        Referer: "https://www.bilibili.com/",
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+      },
+    });
+    pageJson = await pageRes.json().catch(() => null);
+    if (pageJson && pageJson.code === 0 && pageJson.data?.length) break;
+    if (pageRes.status !== 412 && pageRes.status !== 403) break;
+  }
+  if (!pageJson || pageJson.code !== 0 || !pageJson.data?.length) {
+    throw new Error(`B站接口没有返回视频信息（${pageJson?.message || "HTTP " + pageRes.status}），视频可能已删除或需要登录。`);
+  }
+  const page = pageJson.data[0];
+
+  // best-effort title/author from the public page meta
+  let authorName = "B站UP主";
+  let text = page.part || "";
+  let cover = page.first_frame || "";
+  try {
+    const { text: html } = await fetchText(referer, { ua: UA_DESKTOP, referer: 'https://www.bilibili.com/' });
+    const t = ogMeta(html, "og:title");
+    if (t) text = t.replace(/_哔哩哔哩_bilibili$/, "");
+    const img = ogMeta(html, "og:image");
+    if (img) cover = img;
+    const up = html.match(/"owner":\{"mid":\d+,"name":"([^"]+)"/) || html.match(/"up_name":"([^"]+)"/);
+    if (up) authorName = decodeHtml(up[1]);
+  } catch (e) {}
+
+  const variants = [];
+  for (const qn of [80, 64, 32, 16]) {
+    try {
+      const r = await fetch(
+        `https://api.bilibili.com/x/player/playurl?${idParam}&cid=${page.cid}&qn=${qn}&fnval=1&fourk=1`,
+        { headers: { "User-Agent": UA_DESKTOP, Referer: referer } }
+      );
+      const j = await r.json().catch(() => null);
+      const durl = j?.data?.durl?.[0];
+      if (j?.code === 0 && durl?.url) {
+        const labelMap = { 80: "1080P", 64: "720P", 32: "480P", 16: "360P" };
+        if (!variants.some((v) => v.url === durl.url || v.label === (labelMap[j.data.quality] || labelMap[qn]))) {
+          variants.push({ url: durl.url, label: labelMap[j.data.quality] || labelMap[qn] || "默认画质" });
+        }
+        if (variants.length >= 2) break;
+      }
+    } catch (e) {}
+  }
+  if (!variants.length) {
+    throw new Error("B站没有返回可下载的视频流，可能需要登录、大会员或视频已下架。");
+  }
+  return {
+    authorName,
+    authorHandle: "bilibili",
+    authorAvatar: "",
+    text,
+    postId: bv ? bv[0] : "av" + av[1],
+    media: [
+      videoItem(origin, variants[0].url, {
+        variants,
+        thumbnail: cover,
+        width: page.dimension?.width || 0,
+        height: page.dimension?.height || 0,
+      }),
+    ],
+  };
+}
+
+/* ---------------- Douyin ---------------- */
+// Douyin sometimes hands back a play URL that returns HTTP 200 with a
+// 0-byte body (notably image-text posts, whose play_addr points at the
+// background-music mp3). Probe candidates the same way the media proxy
+// will fetch them, and only offer URLs that actually return bytes.
+async function probeDouyinMedia(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": UA_DESKTOP,
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        Referer: "https://www.douyin.com/",
+        Range: "bytes=0-1023",
+      },
+      redirect: "follow",
+      signal: ctrl.signal,
+    });
+    if (!res.ok && res.status !== 206) return false;
+    const ct = res.headers.get("Content-Type") || "";
+    if (/^image\//i.test(ct) || /^text\/html/i.test(ct)) return false;
+    const len = res.headers.get("Content-Length");
+    if (len !== null && parseInt(len, 10) === 0) return false;
+    if (!res.body) return len !== null && parseInt(len, 10) > 0;
+    const reader = res.body.getReader();
+    const { done, value } = await reader.read();
+    try { await reader.cancel(); } catch (e) {}
+    return !done && !!value && value.byteLength > 0;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function douyinLooksLikeAudio(url) {
+  if (!url) return false;
+  let s = String(url);
+  try { s = decodeURIComponent(s); } catch (e) {}
+  return /\.mp3(\?|&|$)/i.test(s) || /ies-music/i.test(s);
+}
+
+async function parseDouyin(origin, rawUrl) {
+  let url = rawUrl;
+  if (/v\.douyin\.com/i.test(url)) url = await resolveUrl(url);
+  const idMatch =
+    url.match(/\/(?:video|note|slides)\/(\d{10,})/) || url.match(/modal_id=(\d{10,})/);
+  if (!idMatch) throw new Error("没有从链接里找到抖音作品编号，请粘贴 App 里复制的分享链接。");
+  const id = idMatch[1];
+  const isNote = /\/note\/|\/slides\//.test(url);
+  const shareUrl = `https://www.iesdouyin.com/share/${isNote ? "note" : "video"}/${id}/`;
+  const { text: html } = await fetchText(shareUrl, { ua: UA_MOBILE });
+
+  let data = null;
+  const routerMatch = html.match(/window\._ROUTER_DATA\s*=\s*(\{[\s\S]*?\})\s*<\/script>/);
+  if (routerMatch) {
+    try { data = JSON.parse(routerMatch[1]); } catch (e) {}
+  }
+  let item = null;
+  if (data) {
+    const loader = data.loaderData || {};
+    for (const k of Object.keys(loader)) {
+      const list = loader[k]?.videoInfoRes?.item_list || loader[k]?.aweme_detail;
+      if (Array.isArray(list) && list[0]) { item = list[0]; break; }
+      if (list && !Array.isArray(list)) { item = list; break; }
+    }
+  }
+  const media = [];
+  let authorName = "抖音";
+  let text = "";
+  let avatar = "";
+  if (item) {
+    authorName = item.author?.nickname || authorName;
+    avatar = item.author?.avatar_thumb?.url_list?.[0] || "";
+    text = item.desc || "";
+    const cover = item.video?.cover?.url_list?.[0] || item.video?.origin_cover?.url_list?.[0] || "";
+    const images = Array.isArray(item.images) ? item.images : [];
+    // Image-text posts (aweme_type 2) still carry a video object, but its
+    // play_addr is the background music (an .mp3 wrapped in the play
+    // endpoint) and downloads as an empty file. The real media is images[].
+    const playUri = item.video?.play_addr?.uri || "";
+    const firstPlay = item.video?.play_addr?.url_list?.[0] || "";
+    const isImagePost =
+      item.aweme_type === 2 ||
+      (images.length > 0 &&
+        (douyinLooksLikeAudio(playUri) ||
+          douyinLooksLikeAudio(firstPlay) ||
+          !item.video?.duration ||
+          !item.video?.bit_rate?.length));
+    if (isImagePost && images.length) {
+      for (const im of images) {
+        // url_list last entry is usually the jpeg rendition; download_url_list
+        // is watermarked, so prefer url_list.
+        const u = im.url_list?.[im.url_list.length - 1] || im.url_list?.[0];
+        if (u) {
+          const ext = /\.webp(\?|$)/i.test(u) ? "webp" : /\.png(\?|$)/i.test(u) ? "png" : "jpg";
+          media.push(imgItem(origin, u, { width: im.width || 0, height: im.height || 0, ext }));
+        }
+      }
+    }
+    if (!media.length && !douyinLooksLikeAudio(playUri) && !douyinLooksLikeAudio(firstPlay)) {
+      // Real video: gather every candidate (bit_rate variants first, then
+      // play_addr), no-watermark rewrite first, original as fallback, and
+      // keep only URLs that probe as non-empty.
+      const candidates = [];
+      const seen = new Set();
+      const addCandidate = (u, meta = {}) => {
+        if (!u || douyinLooksLikeAudio(u)) return;
+        for (const cand of [u.replace("playwm", "play"), u]) {
+          if (seen.has(cand)) continue;
+          seen.add(cand);
+          candidates.push({ url: cand, ...meta });
+        }
+      };
+      const bitRates = Array.isArray(item.video?.bit_rate) ? [...item.video.bit_rate] : [];
+      bitRates.sort((a, b) => (b.bit_rate || 0) - (a.bit_rate || 0));
+      for (const br of bitRates) {
+        for (const u of br.play_addr?.url_list || []) {
+          addCandidate(u, {
+            bitrate: br.bit_rate || 0,
+            width: br.play_addr?.width || item.video?.width || 0,
+            height: br.play_addr?.height || item.video?.height || 0,
+            label: br.gear_name || (br.play_addr?.height ? `${br.play_addr.height}p` : "默认画质"),
+          });
+        }
+      }
+      for (const u of item.video?.play_addr?.url_list || []) {
+        addCandidate(u, { width: item.video?.width || 0, height: item.video?.height || 0, label: "默认画质" });
+      }
+      const probed = await Promise.all(
+        candidates.slice(0, 8).map(async (c) => ({ ...c, ok: await probeDouyinMedia(c.url) }))
+      );
+      const valid = probed.filter((c) => c.ok);
+      if (valid.length) {
+        // One variant per quality label, best first.
+        const variants = [];
+        const labels = new Set();
+        for (const v of valid) {
+          if (labels.has(v.label)) continue;
+          labels.add(v.label);
+          variants.push(v);
+        }
+        media.push(
+          videoItem(origin, variants[0].url, {
+            thumbnail: cover,
+            width: variants[0].width || item.video?.width || 0,
+            height: variants[0].height || item.video?.height || 0,
+            variants,
+          })
+        );
+      } else if (candidates.length && !images.length) {
+        throw new Error("抖音返回的视频文件是空的，暂时下不了，请稍后重新解析再试。");
+      }
+    }
+    if (!media.length && images.length) {
+      for (const im of images) {
+        const u = im.url_list?.[im.url_list.length - 1] || im.url_list?.[0];
+        if (u) media.push(imgItem(origin, u, { width: im.width || 0, height: im.height || 0 }));
+      }
+    }
+  }
+  // Background music as its own downloadable audio item. Douyin exposes it
+  // via music.play_url, or (image posts) as the mp3 in video.play_addr.uri.
+  if (item && media.length) {
+    const musicCandidates = [
+      ...(item.music?.play_url?.url_list || []),
+      ...(item.music?.play_addr?.url_list || []),
+      item.video?.play_addr?.uri || "",
+    ].filter((u) => u && /^https?:\/\//i.test(u));
+    for (const cand of musicCandidates) {
+      const ext = /\.m4a(\?|$)/i.test(cand) ? "m4a" : /\.mp3(\?|$)/i.test(cand) ? "mp3" : "";
+      if (!ext) continue;
+      if (await probeDouyinMedia(cand)) {
+        media.push(
+          audioItem(origin, cand, {
+            thumbnail:
+              item.music?.cover_medium?.url_list?.[0] ||
+              item.music?.cover_thumb?.url_list?.[0] ||
+              item.video?.cover?.url_list?.[0] ||
+              "",
+            title: item.music?.title || "",
+            author: item.music?.author || "",
+            duration: item.music?.duration || 0,
+            ext,
+          })
+        );
+        break;
+      }
+    }
+  }
+  if (!media.length) {
+    const ogVideo = ogMeta(html, "og:video") || ogMeta(html, "og:video:url");
+    const ogImage = ogMeta(html, "og:image");
+    text = text || ogMeta(html, "og:title") || ogMeta(html, "og:description");
+    if (ogVideo && !douyinLooksLikeAudio(ogVideo)) {
+      const cand = ogVideo.replace("playwm", "play");
+      if (await probeDouyinMedia(cand)) media.push(videoItem(origin, cand, { thumbnail: ogImage }));
+      else if (await probeDouyinMedia(ogVideo)) media.push(videoItem(origin, ogVideo, { thumbnail: ogImage }));
+    }
+    else if (ogImage && isNote) media.push(imgItem(origin, ogImage));
+  }
+  if (!media.length) {
+    throw new Error("抖音没有返回作品内容，可能触发了验证或作品已删除/私密，暂时解析不了。");
+  }
+  return { authorName, authorHandle: "douyin", authorAvatar: avatar, text, postId: id, media };
 }
 
 /* ---------------- Xiaohongshu (ported from Cloudflare worker.js) ---------------- */
@@ -325,8 +658,18 @@ async function parseXiaohongshu(origin, rawUrl) {
   };
 }
 
-/* ---------------- media proxy (XHS CDNs only) ---------------- */
-const MEDIA_SUFFIXES = ['.xhscdn.com', '.xiaohongshu.com', '.rednotecdn.com'];
+/* ---------------- media proxy (domestic platform CDNs only) ---------------- */
+const MEDIA_SUFFIXES = [
+  '.xhscdn.com', '.xiaohongshu.com', '.rednotecdn.com',
+  '.douyinvod.com', '.douyinpic.com', '.douyinstatic.com', '.byteimg.com', '.bytecdn.cn', '.snssdk.com', '.amemv.com', '.ixigua.com',
+  '.bilivideo.com', '.bilivideo.cn', '.hdslb.com', '.akamaized.net',
+];
+function refererFor(host) {
+  if (host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') || host.endsWith('.hdslb.com') || host.endsWith('.akamaized.net'))
+    return 'https://www.bilibili.com/';
+  if (/douyin|byteimg|snssdk|amemv|ixigua/.test(host)) return 'https://www.douyin.com/';
+  return 'https://www.xiaohongshu.com/';
+}
 
 async function handleMedia(req, res, url) {
   const target = url.searchParams.get('u') || '';
@@ -340,7 +683,7 @@ async function handleMedia(req, res, url) {
   const headers = {
     'User-Agent': UA_DESKTOP,
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    Referer: 'https://www.xiaohongshu.com/',
+    Referer: refererFor(host),
   };
   if (req.headers.range) headers.Range = req.headers.range;
 
@@ -394,6 +737,17 @@ async function handleMedia(req, res, url) {
   res.end();
 }
 
+function detectPlatform(url, given) {
+  if (given && given !== 'unknown') return given;
+  if (/bilibili\.com|b23\.tv|bili2233\.cn/i.test(url)) return 'bilibili';
+  if (/xiaohongshu\.com|xhslink\.com/i.test(url)) return 'xiaohongshu';
+  if (/douyin\.com|iesdouyin\.com/i.test(url)) return 'douyin';
+  if (/instagram\.com/i.test(url)) return 'instagram';
+  if (/threads\.(net|com)/i.test(url)) return 'threads';
+  if (/(twitter|x)\.com/i.test(url)) return 'twitter';
+  return given || 'unknown';
+}
+
 /* ---------------- HTTP server ---------------- */
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -434,14 +788,18 @@ const server = http.createServer(async (req, res) => {
       try { body = JSON.parse(await readBody(req)); } catch (e) { return fail(req, res, '请求格式不对。', 400); }
       const rawUrl = String(body.url || '').trim();
       if (!rawUrl) return fail(req, res, '没有收到链接。', 400);
-      if (!/xiaohongshu\.com|xhslink\.com/i.test(rawUrl)) {
-        return fail(req, res, '国内小助手只处理小红书链接，其他平台走原来的小助手。', 400);
+      const platform = detectPlatform(rawUrl, body.platform);
+      if (!['xiaohongshu', 'douyin', 'bilibili'].includes(platform)) {
+        return fail(req, res, '国内小助手只处理小红书、抖音、B站链接，海外平台走海外小助手。', 400);
       }
       const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
       const host = req.headers['x-forwarded-host'] || req.headers.host || '';
       const selfOrigin = process.env.PUBLIC_ORIGIN || `${proto}://${host}`;
       try {
-        const result = await parseXiaohongshu(selfOrigin, rawUrl);
+        let result;
+        if (platform === 'douyin') result = await parseDouyin(selfOrigin, rawUrl);
+        else if (platform === 'bilibili') result = await parseBilibili(selfOrigin, rawUrl);
+        else result = await parseXiaohongshu(selfOrigin, rawUrl);
         return sendJson(req, res, result);
       } catch (e) {
         return fail(req, res, e?.message || '解析失败，请稍后重试。');
@@ -449,7 +807,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/' && req.method === 'GET') {
-      return sendJson(req, res, { ok: true, service: 'media-downloader-xhs-cn', parse: 'POST /api/parse' });
+      return sendJson(req, res, { ok: true, service: 'media-downloader-cn', parse: 'POST /api/parse' });
     }
     return fail(req, res, 'Not found', 404);
   } catch (e) {
@@ -459,5 +817,5 @@ const server = http.createServer(async (req, res) => {
 
 const PORT = parseInt(process.env.PORT || '9000', 10);
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`xhs-cn backend listening on 0.0.0.0:${PORT}`);
+  console.log(`cn backend listening on 0.0.0.0:${PORT}`);
 });
