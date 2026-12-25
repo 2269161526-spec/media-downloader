@@ -2783,8 +2783,29 @@
         return `${author}_${dateStr}_${seq}${qSuffix}.${ext}`;
       }
 
+      // X media (twimg.com) rejects requests carrying a github.io Referer
+      // with HTTP 403, so route it through the Worker media proxy from the
+      // start instead of trying a direct fetch first. Backend-platform media
+      // already arrives as /api/media URLs and is left untouched.
+      function mediaProxyUrl(rawUrl, filename) {
+        try {
+          const u = new URL(rawUrl);
+          if (u.pathname === '/api/media') return rawUrl;
+          if (!/(^|\.)twimg\.com$/i.test(u.hostname)) return rawUrl;
+          const base = (state.proxyUrl || '').trim();
+          if (!base) return rawUrl;
+          const origin = new URL(base).origin;
+          const q = new URLSearchParams({ u: rawUrl });
+          if (filename) q.set('name', filename);
+          return `${origin}/api/media?${q.toString()}`;
+        } catch (e) {
+          return rawUrl;
+        }
+      }
+
       // Blob Download with real streaming progress
       async function downloadMediaBlob(url, filename, onProgress, expectedType) {
+        url = mediaProxyUrl(url, filename);
         let response;
         try {
           response = await fetch(url, { mode: 'cors' });
@@ -2959,8 +2980,8 @@
             previewWrap.appendChild(img);
           } else {
             videoEl = document.createElement('video');
-            videoEl.src = activeUrl;
-            if (item.thumbnail) videoEl.poster = item.thumbnail;
+            videoEl.src = mediaProxyUrl(activeUrl);
+            if (item.thumbnail) videoEl.poster = mediaProxyUrl(item.thumbnail);
             videoEl.controls = true;
             videoEl.playsInline = true;
             videoEl.preload = 'metadata';
@@ -3006,7 +3027,7 @@
                 fileSubEl.textContent = `当前画质：${v.label}`;
                 if (videoEl) {
                   const wasPaused = videoEl.paused;
-                  videoEl.src = v.url;
+                  videoEl.src = mediaProxyUrl(v.url);
                   if (!wasPaused) videoEl.play().catch(() => {});
                 }
               });

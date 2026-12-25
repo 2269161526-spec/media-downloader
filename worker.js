@@ -855,6 +855,7 @@ function refererFor(host) {
   if (/douyin|byteimg|snssdk|amemv|ixigua/.test(host)) return "https://www.douyin.com/";
   if (host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net"))
     return "https://www.instagram.com/";
+  if (host.endsWith(".twimg.com")) return "https://x.com/";
   return "";
 }
 
