@@ -1502,7 +1502,8 @@
 
       const STORAGE_KEY = 'oneclick_media_saver_history_v1';
       const MAX_HISTORY = 30;
-      const QUOTA_KEY = 'oneclick_cn_traffic_estimate_v1';
+      const QUOTA_TOTAL_CACHE_KEY = 'oneclick_cn_traffic_total_cache_v1';
+      const QUOTA_PENDING_KEY = 'oneclick_cn_traffic_pending_v1';
       const QUOTA_LIMIT_BYTES = 20 * 1024 * 1024 * 1024;
 
       const PLATFORM_NAMES = {
@@ -1657,72 +1658,116 @@
         renderHistory();
       }
 
-      // Monthly domestic-helper traffic TOTAL for all users: the domestic
-      // helper reports every streamed byte to the overseas helper's ledger
-      // (GET /api/usage). Local per-device counting remains only as an
-      // offline fallback if the ledger cannot be reached.
+      // Monthly cloud-server traffic TOTAL for all users, from the
+      // overseas ledger (GET /api/usage). The last successful total is
+      // cached per month and never displayed lower than that cache:
+      // if the ledger is unreachable (e.g. workers.dev blocked), the
+      // cached total + locally pending bytes is shown instead of a
+      // per-device-only number. Pending bytes are reported when the
+      // ledger is reachable again.
       function quotaMonthKey() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       }
-      function loadQuotaUsed() {
+      function loadQuotaStore(key) {
         try {
-          const raw = localStorage.getItem(QUOTA_KEY);
-          if (!raw) return 0;
-          const parsed = JSON.parse(raw);
-          if (!parsed || parsed.month !== quotaMonthKey()) return 0;
-          return Math.max(0, Number(parsed.bytes) || 0);
-        } catch (err) { return 0; }
+          const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+          if (!parsed || parsed.month !== quotaMonthKey()) return null;
+          const bytes = Math.max(0, Number(parsed.bytes) || 0);
+          return bytes;
+        } catch (err) { return null; }
       }
+      function saveQuotaStore(key, bytes) {
+        try {
+          localStorage.setItem(key, JSON.stringify({ month: quotaMonthKey(), bytes: Math.floor(bytes) }));
+        } catch (err) {}
+      }
+      function loadCachedQuotaTotal() { return loadQuotaStore(QUOTA_TOTAL_CACHE_KEY); }
+      function loadQuotaPending() { return loadQuotaStore(QUOTA_PENDING_KEY) || 0; }
       function formatQuotaBytes(bytes) {
         if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
         if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
         return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
       }
-      let quotaTotalBytes = null; // null = ledger not loaded yet
+      let quotaTotalBytes = loadCachedQuotaTotal(); // null = never loaded
       function renderQuota() {
         if (!el.quotaFill || !el.quotaText) return;
-        const used = quotaTotalBytes !== null ? quotaTotalBytes : loadQuotaUsed();
+        if (quotaTotalBytes === null) {
+          el.quotaFill.style.width = '0%';
+          el.quotaText.innerHTML = '已用 -- / 20 GB · 还剩 <strong>--</strong>';
+          return;
+        }
+        const used = quotaTotalBytes + loadQuotaPending();
         const remain = Math.max(0, QUOTA_LIMIT_BYTES - used);
         const pct = Math.min(100, (used / QUOTA_LIMIT_BYTES) * 100);
         el.quotaFill.style.width = `${pct}%`;
         el.quotaText.innerHTML = `已用 ${formatQuotaBytes(used)} / 20 GB · 还剩 <strong>${formatQuotaBytes(remain)}</strong>（${pct.toFixed(pct < 1 && used > 0 ? 2 : 1)}%）`;
       }
+      function acceptQuotaTotal(bytes) {
+        // Never go backwards within a month: ledger reads can lag.
+        const cached = loadCachedQuotaTotal();
+        quotaTotalBytes = Math.max(bytes, cached || 0, quotaTotalBytes || 0);
+        saveQuotaStore(QUOTA_TOTAL_CACHE_KEY, quotaTotalBytes);
+        renderQuota();
+      }
+      async function fetchQuotaTotalOnce() {
+        const origin = new URL(state.proxyUrl).origin;
+        const res = await fetch(`${origin}/api/usage`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`usage ${res.status}`);
+        const data = await res.json();
+        if (typeof data.bytes !== 'number' || data.bytes < 0) throw new Error('usage bad payload');
+        return data.bytes;
+      }
       async function refreshQuotaTotal() {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            acceptQuotaTotal(await fetchQuotaTotalOnce());
+            flushQuotaPending();
+            return;
+          } catch (err) {
+            if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+          }
+        }
+        renderQuota(); // keep cached total + pending, never local-only
+      }
+      let quotaFlushInFlight = false;
+      async function flushQuotaPending() {
+        if (quotaFlushInFlight) return;
+        let pending = loadQuotaPending();
+        if (!pending) return;
+        quotaFlushInFlight = true;
         try {
           const origin = new URL(state.proxyUrl).origin;
-          const res = await fetch(`${origin}/api/usage`, { cache: 'no-store' });
-          if (!res.ok) return;
-          const data = await res.json();
-          if (typeof data.bytes === 'number' && data.bytes >= 0) {
-            quotaTotalBytes = data.bytes;
+          while (pending > 0) {
+            const chunk = Math.min(pending, 400 * 1024 * 1024);
+            const res = await fetch(`${origin}/api/usage/report-page`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ bytes: Math.floor(chunk) }),
+              keepalive: true
+            });
+            if (!res.ok) throw new Error(`report ${res.status}`);
+            // Move reported bytes from pending into the cached total so
+            // the bar does not dip before the next ledger read.
+            saveQuotaStore(QUOTA_PENDING_KEY, loadQuotaPending() - chunk);
+            if (quotaTotalBytes !== null) {
+              quotaTotalBytes += chunk;
+              saveQuotaStore(QUOTA_TOTAL_CACHE_KEY, quotaTotalBytes);
+            }
+            pending = loadQuotaPending();
             renderQuota();
           }
-        } catch (err) { /* keep local fallback */ }
+          setTimeout(refreshQuotaTotal, 1500);
+        } catch (err) { /* stays pending; retried on next load/online */ }
+        quotaFlushInFlight = false;
       }
       function recordDomesticDownload(platform, bytes) {
         if (!DOMESTIC_PLATFORMS.includes(platform) || !bytes || bytes <= 0) return;
-        const used = loadQuotaUsed() + bytes;
-        try {
-          localStorage.setItem(QUOTA_KEY, JSON.stringify({ month: quotaMonthKey(), bytes: used }));
-        } catch (err) {}
-        // Primary total counter: page reports actual downloaded bytes to
-        // the overseas ledger (server-side reporting was unreliable).
-        if (quotaTotalBytes !== null) { quotaTotalBytes += bytes; }
+        saveQuotaStore(QUOTA_PENDING_KEY, loadQuotaPending() + bytes);
         renderQuota();
-        (async () => {
-          try {
-            const origin = new URL(state.proxyUrl).origin;
-            await fetch(`${origin}/api/usage/report-page`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ bytes: Math.floor(bytes) }),
-              keepalive: true
-            });
-          } catch (err) { /* local fallback already recorded */ }
-          setTimeout(refreshQuotaTotal, 1500);
-        })();
+        flushQuotaPending();
       }
+      window.addEventListener('online', () => { refreshQuotaTotal(); });
       // Quota card only on the home (pre-parse) view: hide once results
       // are shown and on the history tab.
       function updateQuotaVisibility() {
