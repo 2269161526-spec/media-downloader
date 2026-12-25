@@ -1375,7 +1375,7 @@
           <strong>各平台纯前端解析说明：</strong>
           <ul>
             <li><strong>推特 / X（直连可用）：</strong>通过公开接口直接解析原图（<code>?name=orig</code>）与多画质视频，失败自动切备用接口。</li>
-            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置云端解析服务器，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
+            <li><strong>IG / Threads / 抖音 / B站 / 小红书：</strong>支持从分享文案自动提取干净链接；但这 5 个平台对纯静态网页有跨域（CORS）、防盗链或反爬签名限制。页面已内置云端解析，粘贴链接即可解析；被平台拦截时会如实提示原因并提供复制链接。</li>
             <li><strong>暂不支持：</strong>私密账号（锁推 / 私密帖）、已删除内容以及 IG 快拍（Stories）。</li>
             <li><strong>手机保存：</strong>下载直接抓取文件流并触发保存，同时提供「点此手动保存」与「系统分享 / 存相册」备用按钮。</li>
           </ul>
@@ -1814,9 +1814,6 @@
       function backendFor(platform) {
         if (DOMESTIC_PLATFORMS.includes(platform) && state.cnProxyUrl) return state.cnProxyUrl;
         return state.proxyUrl;
-      }
-      function backendName(endpoint) {
-        return endpoint && endpoint === state.cnProxyUrl ? '国内云端服务器' : '海外云端服务器';
       }
 
       // Clipboard copy with execCommand fallback
@@ -2697,7 +2694,7 @@
         const endpoint = endpointOverride || state.proxyUrl;
         if (!endpoint) return null;
 
-        el.loadingSub.textContent = `正在通过${backendName(endpoint)}解析…`;
+        el.loadingSub.textContent = '正在解析…';
         let res;
         try {
           res = await fetch(endpoint, {
@@ -2714,8 +2711,8 @@
         } catch (err) {
           throw {
             badge: '自定义后端连接失败',
-            title: '无法连接到云端服务器',
-            desc: '云端服务器暂时连不上，请稍后再试一次。',
+            title: '连接失败',
+            desc: '暂时连不上，请稍后再试一次。',
             rawUrl: target.rawUrl,
             warn: false
           };
@@ -2760,7 +2757,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: backendName(endpoint),
+            sourceApi: '',
             postId: String(data.postId || target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: data.authorName || PLATFORM_NAMES[target.platform] || '作者',
@@ -2793,7 +2790,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: backendName(endpoint),
+            sourceApi: '',
             postId: String(target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: PLATFORM_NAMES[target.platform] || '作者',
@@ -2813,7 +2810,7 @@
           const now = new Date();
           return {
             platform: target.platform,
-            sourceApi: backendName(endpoint),
+            sourceApi: '',
             postId: String(target.postId || Date.now()),
             url: target.normalizedUrl || target.rawUrl,
             authorName: PLATFORM_NAMES[target.platform] || '作者',
@@ -3097,7 +3094,7 @@
             const errBody = await response.clone().json();
             if (errBody && errBody.error) detail = errBody.error;
           } catch (e) {}
-          throw new Error(detail || `服务器返回异常状态（HTTP ${response.status}）`);
+          throw new Error(detail || `返回异常状态（HTTP ${response.status}）`);
         }
 
         const contentLengthHeader = response.headers.get('content-length');
@@ -3194,7 +3191,7 @@
 
         el.resAuthorName.textContent = post.authorName || post.authorHandle;
         el.resPlatformTag.textContent = PLATFORM_NAMES[post.platform] || post.platform;
-        if (post.sourceApi) {
+        if (post.sourceApi && !post.sourceApi.includes('服务器')) {
           el.resSourceTag.textContent = post.sourceApi;
           el.resSourceTag.style.display = 'inline-block';
         } else {
@@ -3451,7 +3448,7 @@
         progBar.classList.add('indeterminate');
         progBar.style.width = '40%';
         statusText.className = 'dl-status-text';
-        statusText.textContent = '正在连接媒体服务器…';
+        statusText.textContent = '正在连接…';
 
         try {
           const result = await downloadMediaBlob(targetUrl, filename, ({ loaded, total, percent }) => {
