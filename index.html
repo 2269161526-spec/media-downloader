@@ -2751,6 +2751,8 @@
               height: m.height || 0,
               title: m.title || '',
               author: m.author || '',
+              label: m.label || '',
+              livePhoto: !!m.livePhoto,
               duration: m.duration || 0,
               ext: m.ext || (isImg ? inferImageExt(m.url) : isAud ? 'mp3' : 'mp4')
             };
@@ -3001,11 +3003,11 @@
         const author = sanitizeFilenamePart(post.authorHandle || post.authorName);
         const dateStr = post.dateCompact || formatDateCompact();
         const seq = String(idx + 1).padStart(2, '0');
-        const qSuffix = (item.type !== 'image' && item.type !== 'audio' && variant && variant.shortEdge)
+        const qSuffix = (!item.livePhoto && item.type !== 'image' && item.type !== 'audio' && variant && variant.shortEdge)
           ? `_${variant.shortEdge}p`
           : '';
         const ext = item.ext || (item.type === 'image' ? 'jpg' : item.type === 'audio' ? 'mp3' : 'mp4');
-        const typeSuffix = item.type === 'audio' ? '_music' : '';
+        const typeSuffix = item.type === 'audio' ? '_music' : item.livePhoto ? '_live' : '';
         return `${author}_${dateStr}_${seq}${typeSuffix}${qSuffix}.${ext}`;
       }
 
@@ -3217,9 +3219,11 @@
 
         const imgCount = post.media.filter(m => m.type === 'image').length;
         const audCount = post.media.filter(m => m.type === 'audio').length;
-        const vidCount = post.media.length - imgCount - audCount;
+        const liveCount = post.media.filter(m => m.livePhoto).length;
+        const vidCount = post.media.length - imgCount - audCount - liveCount;
         const countParts = [];
         if (imgCount > 0) countParts.push(`${imgCount} 张原图`);
+        if (liveCount > 0) countParts.push(`${liveCount} 个实况视频`);
         if (vidCount > 0) countParts.push(`${vidCount} 个视频`);
         if (audCount > 0) countParts.push(`${audCount} 个MP3音频`);
         el.resMediaCount.textContent = `共 ${post.media.length} 个文件（${countParts.join(' · ')}）`;
@@ -3255,7 +3259,7 @@
           } else if (isAudio) {
             badge.textContent = `${(item.ext || 'mp3').toUpperCase()}音频 · 背景音乐${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
           } else {
-            const typeText = item.type === 'gif' ? 'GIF 动图' : '视频';
+            const typeText = item.livePhoto ? '实况视频' : item.type === 'gif' ? 'GIF 动图' : '视频';
             badge.textContent = `${typeText} ${idx + 1}${item.duration ? ` · ${Math.round(item.duration)}s` : ''}`;
           }
           previewWrap.appendChild(badge);
@@ -3310,6 +3314,7 @@
             ? '原图质量'
             : isAudio
               ? (item.title ? `🎵 ${item.title}` : `${(item.ext || 'mp3').toUpperCase()}音频（背景音乐）`)
+              : item.livePhoto ? '实况图动图部分 · 无水印'
               : (activeVariant ? `当前画质：${activeVariant.label}` : 'MP4 视频');
 
           // Quality switcher for videos with >1 variant
@@ -3357,7 +3362,7 @@
           dlBtn.type = 'button';
           dlBtn.className = 'btn btn-primary btn-sm';
           dlBtn.dataset.dlBtn = String(idx);
-          dlBtn.textContent = isImage ? '下载原图' : isAudio ? `下载${(item.ext || 'mp3').toUpperCase()}音频` : '下载视频';
+          dlBtn.textContent = isImage ? '下载原图' : isAudio ? `下载${(item.ext || 'mp3').toUpperCase()}音频` : item.livePhoto ? '下载实况视频' : '下载视频';
 
           metaRow.appendChild(fileInfo);
           metaRow.appendChild(dlBtn);

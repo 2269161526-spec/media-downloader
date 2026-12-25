@@ -145,7 +145,10 @@ function videoItem(origin, url, extra = {}) {
     variants,
     width: extra.width || variants[0].width || 0,
     height: extra.height || variants[0].height || 0,
-    ext: 'mp4',
+    ext: extra.ext || 'mp4',
+    ...(extra.label ? { label: extra.label } : {}),
+    ...(extra.livePhoto ? { livePhoto: true } : {}),
+    ...(extra.duration ? { duration: extra.duration } : {}),
   };
 }
 
@@ -537,16 +540,22 @@ function xhsNoteFromRawHtml(html, targetId) {
   if (!masterUrls.length && !originVideoKey && !imageUrls.length) return null;
   const title = (seg.match(/"title":"([^"]*)"/) || [])[1] || '';
   const nick = (seg.match(/"nickName":"([^"]*)"/) || [])[1] || '';
+  // Live-photo notes are type normal with per-image stream masterUrls;
+  // only a real video note carries originVideoKey. Assign live streams
+  // to images in order instead of mistaking them for a video note.
+  const isLive = /"livePhoto":true/.test(seg) && !originVideoKey;
   return {
     noteId: targetId,
     title: decodeHtml(title),
     desc: '',
-    type: masterUrls.length || originVideoKey ? 'video' : 'normal',
+    type: originVideoKey ? 'video' : 'normal',
     user: { nickName: decodeHtml(nick), userId: 'xiaohongshu', avatar: '' },
-    imageList: imageUrls.map((u) => ({ urlDefault: u })),
-    video: masterUrls.length || originVideoKey
+    imageList: imageUrls.map((u, i) => isLive && masterUrls[i]
+      ? { urlDefault: u, livePhoto: true, stream: { h264: [{ masterUrl: masterUrls[i], format: 'mp4' }] } }
+      : { urlDefault: u }),
+    video: originVideoKey
       ? {
-          consumer: originVideoKey ? { originVideoKey } : {},
+          consumer: { originVideoKey },
           media: { stream: { h264: masterUrls.map((u) => ({ masterUrl: u })) } },
         }
       : null,
@@ -666,6 +675,37 @@ async function xhsOriginVideo(note) {
   return null;
 }
 
+
+// Live photos: imageList entries with livePhoto:true carry the motion
+// component in im.stream.h264[].masterUrl (streamDesc WEB_LIVEPHOTO_*,
+// rednotecdn MP4, frame-checked no corner watermark). Probe candidates
+// (master + backups, h264 first for compatibility) and only return one
+// that serves real MP4 bytes.
+async function xhsLivePhotoVideo(im) {
+  if (!im?.livePhoto || !im.stream) return null;
+  const groups = [im.stream.h264, im.stream.h265, im.stream.h266, im.stream.av1]
+    .filter((g) => Array.isArray(g) && g.length);
+  for (const group of groups) {
+    const sorted = [...group].sort((a, b) => (b.avgBitrate || b.videoBitrate || 0) - (a.avgBitrate || a.videoBitrate || 0));
+    for (const st of sorted) {
+      const urls = [st.masterUrl, ...(st.backupUrls || [])].filter(Boolean);
+      for (const u of urls) {
+        const clean = u.startsWith('//') ? 'https:' + u : u.replace(/^http:/, 'https:');
+        if (await probeXhsVideo(clean)) {
+          return {
+            url: clean,
+            width: st.width || im.width || 0,
+            height: st.height || im.height || 0,
+            duration: st.duration ? Math.round(st.duration / 1000) : 0,
+            ext: (st.format || 'mp4').toLowerCase() === 'mov' ? 'mov' : 'mp4',
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 async function parseXiaohongshu(origin, rawUrl) {
   const isShort = /xhslink\.(com|cn)/i.test(rawUrl);
   let resolved = rawUrl;
@@ -775,8 +815,22 @@ async function parseXiaohongshu(origin, rawUrl) {
         im.infoList?.[0]?.url,
     })).filter((x) => x.u);
     const originals = await Promise.all(picked.map((x) => xhsOriginalImage(x.im, x.u)));
+    const lives = await Promise.all(picked.map((x) => xhsLivePhotoVideo(x.im)));
     picked.forEach((x, i) => {
       media.push(imgItem(origin, originals[i], { width: x.im.width || 0, height: x.im.height || 0 }));
+      const live = lives[i];
+      if (live) {
+        media.push(videoItem(origin, live.url, {
+          variants: [{ url: live.url, label: '实况视频 · 无水印', width: live.width, height: live.height }],
+          thumbnail: originals[i],
+          width: live.width,
+          height: live.height,
+          label: '实况视频',
+          livePhoto: true,
+          duration: live.duration,
+          ext: live.ext,
+        }));
+      }
     });
   }
   if (!media.length) throw new Error('这条小红书笔记里没有找到可下载的图片或视频。');
