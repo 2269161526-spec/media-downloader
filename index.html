@@ -1726,28 +1726,37 @@
         renderQuota();
       }
       async function fetchQuotaTotalOnce(origin) {
-        const res = await fetch(`${origin}/api/usage`, { cache: 'no-store' });
+        // Timestamp query: some in-app webviews (WeChat) ignore
+        // cache:'no-store' and would keep showing a stale total.
+        const res = await fetch(`${origin}/api/usage?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`usage ${res.status}`);
         const data = await res.json();
         if (typeof data.bytes !== 'number' || data.bytes < 0) throw new Error('usage bad payload');
         return data.bytes;
       }
+      let quotaRefreshInFlight = false;
       async function refreshQuotaTotal() {
-        // Domestic ledger first (reachable without VPN); overseas
-        // ledger as fallback during migration.
-        const origins = [new URL(state.cnProxyUrl).origin, new URL(state.proxyUrl).origin];
-        for (const origin of origins) {
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-              acceptQuotaTotal(await fetchQuotaTotalOnce(origin));
-              flushQuotaPending();
-              return;
-            } catch (err) {
-              if (attempt < 1) await new Promise(r => setTimeout(r, 800));
+        if (quotaRefreshInFlight) { setTimeout(refreshQuotaTotal, 1200); return; }
+        quotaRefreshInFlight = true;
+        try {
+          // Domestic ledger first (reachable without VPN); overseas
+          // ledger as fallback during migration.
+          const origins = [new URL(state.cnProxyUrl).origin, new URL(state.proxyUrl).origin];
+          for (const origin of origins) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                acceptQuotaTotal(await fetchQuotaTotalOnce(origin));
+                flushQuotaPending();
+                return;
+              } catch (err) {
+                if (attempt < 1) await new Promise(r => setTimeout(r, 800));
+              }
             }
           }
+          renderQuota(); // keep cached total + pending, never local-only
+        } finally {
+          quotaRefreshInFlight = false;
         }
-        renderQuota(); // keep cached total + pending, never local-only
       }
       let quotaFlushInFlight = false;
       async function flushQuotaPending() {
@@ -1793,6 +1802,14 @@
         flushQuotaPending();
       }
       window.addEventListener('online', () => { refreshQuotaTotal(); });
+      // Refetch whenever the page comes back to the foreground, so
+      // totals recorded on other devices / in other webviews show up
+      // without a manual reload (WeChat webview especially).
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshQuotaTotal();
+      });
+      window.addEventListener('focus', () => { refreshQuotaTotal(); });
+      window.addEventListener('pageshow', () => { refreshQuotaTotal(); });
       // Quota card only on the home (pre-parse) view: hide once results
       // are shown and on the history tab.
       function updateQuotaVisibility() {

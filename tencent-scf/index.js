@@ -55,7 +55,7 @@ function corsHeaders(req) {
 }
 function sendJson(req, res, data, status = 200) {
   const body = JSON.stringify(data);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(req) });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, no-cache, must-revalidate', Pragma: 'no-cache', Expires: '0', ...corsHeaders(req) });
   res.end(body);
   reportUsage(Buffer.byteLength(body));
 }
@@ -107,12 +107,13 @@ async function fetchText(url, opts = {}) {
   return { res, text, finalUrl: res.url || url };
 }
 
-function proxyMedia(origin, rawUrl, filename) {
+function proxyMedia(origin, rawUrl, filename, opts = {}) {
   if (!rawUrl) return rawUrl;
   let u = rawUrl.startsWith('//') ? 'https:' + rawUrl : rawUrl;
   if (u.startsWith('http://')) u = 'https://' + u.slice(7);
   const q = new URLSearchParams({ u });
   if (filename) q.set('name', filename);
+  if (opts.extractAudio) q.set('audio', '1');
   return `${origin}/api/media?${q.toString()}`;
 }
 function imgItem(origin, url, extra = {}) {
@@ -184,7 +185,7 @@ function audioItem(origin, url, extra = {}) {
   const clean = url.startsWith("//") ? "https:" + url : url;
   return {
     type: "audio",
-    url: proxyMedia(origin, clean),
+    url: proxyMedia(origin, clean, '', { extractAudio: !!extra.extractAudio }),
     thumbnail: extra.thumbnail ? proxyMedia(origin, extra.thumbnail) : "",
     title: extra.title || "",
     author: extra.author || "",
@@ -544,11 +545,13 @@ function xhsNoteFromRawHtml(html, targetId) {
   // only a real video note carries originVideoKey. Assign live streams
   // to images in order instead of mistaking them for a video note.
   const isLive = /"livePhoto":true/.test(seg) && !originVideoKey;
+  const coverFileId = clean((seg.match(/"cover":\{"fileId":"([^"]+)"/) || [])[1] || '');
   return {
     noteId: targetId,
     title: decodeHtml(title),
     desc: '',
     type: originVideoKey ? 'video' : 'normal',
+    cover: coverFileId ? { fileId: coverFileId } : null,
     user: { nickName: decodeHtml(nick), userId: 'xiaohongshu', avatar: '' },
     imageList: imageUrls.map((u, i) => isLive && masterUrls[i]
       ? { urlDefault: u, livePhoto: true, stream: { h264: [{ masterUrl: masterUrls[i], format: 'mp4' }] } }
@@ -631,6 +634,9 @@ async function xhsOriginalImage(im, fallbackUrl) {
   if (!fileId) return fallbackUrl;
   const candidate = `https://sns-img-qc.xhscdn.com/${fileId}`;
   if (candidate === fallbackUrl) return fallbackUrl;
+  if (await probeXhsImage(candidate)) return candidate;
+  // One retry: a transient CDN hiccup must not downgrade the user to
+  // the watermarked rendition when the original actually exists.
   return (await probeXhsImage(candidate)) ? candidate : fallbackUrl;
 }
 
@@ -700,6 +706,53 @@ async function xhsLivePhotoVideo(im) {
             ext: (st.format || 'mp4').toLowerCase() === 'mov' ? 'mov' : 'mp4',
           };
         }
+      }
+    }
+  }
+  return null;
+}
+
+// Image notes with background music are not type "normal": Xiaohongshu
+// renders them server-side into a slideshow video, so the note arrives
+// as type "video" with a full imageList and an originVideoKey under
+// slides_simulate_post/ (verified on a music image note: type video,
+// 4 imageList entries = portrait cover crop + 3 landscape slides,
+// stream fps 1, AAC audio track, no music field anywhere). Returning
+// that video is wrong: the user posted images. Detect the slideshow
+// (key prefix, or multi-image + ~1fps streams) and return the slide
+// originals plus the music extracted from the audio track instead.
+function xhsIsSlideshow(note, streams) {
+  const key = String(note.video?.consumer?.originVideoKey || '');
+  if (/^slides_simulate_post\//.test(key)) return true;
+  const imgs = Array.isArray(note.imageList) ? note.imageList.length : 0;
+  return imgs >= 2 && streams.length > 0 &&
+    streams.some((st) => st.fps > 0 && st.fps <= 2) &&
+    streams.every((st) => !st.fps || st.fps <= 2);
+}
+
+// The music has no separate URL: it is the AAC track inside the
+// slideshow MP4. Pick the stream with the best audio bitrate; the
+// media proxy extracts that track losslessly into an .m4a (audio=1),
+// so it is labeled M4A, never MP3.
+async function xhsSlideshowMusic(note, streams) {
+  const all = [];
+  const streamObj = note.video?.media?.stream || {};
+  for (const group of Object.values(streamObj)) {
+    if (Array.isArray(group)) all.push(...group);
+  }
+  const candidates = (all.length ? all : streams)
+    .filter((st) => st && (st.masterUrl || (st.backupUrls || []).length))
+    .sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0));
+  for (const st of candidates) {
+    const urls = [st.masterUrl, ...(st.backupUrls || [])].filter(Boolean);
+    for (const u of urls) {
+      const clean = u.startsWith('//') ? 'https:' + u : u.replace(/^http:/, 'https:');
+      if (await probeXhsVideo(clean)) {
+        return {
+          url: clean,
+          duration: st.audioDuration ? Math.round(st.audioDuration / 1000)
+            : st.duration ? Math.round(st.duration / 1000) : 0,
+        };
       }
     }
   }
@@ -780,7 +833,9 @@ async function parseXiaohongshu(origin, rawUrl) {
     Object.values(streamObj).find((v) => Array.isArray(v) && v.length) || [];
   const isVideoNote = note.type === 'video' || streams.length > 0 ||
     !!note.video?.consumer?.originVideoKey;
-  if (isVideoNote) {
+  const slideshow = isVideoNote && xhsIsSlideshow(note, streams) &&
+    Array.isArray(note.imageList) && note.imageList.length > 0;
+  if (isVideoNote && !slideshow) {
     // Only the unwatermarked original is offered (user instruction:
     // no watermarked variant at all). The stream masterUrl copy has
     // the Xiaohongshu badge + author overlay burned in, so it is
@@ -805,7 +860,14 @@ async function parseXiaohongshu(origin, rawUrl) {
     }));
   }
   if (!media.length && Array.isArray(note.imageList)) {
-    const picked = note.imageList.map((im) => ({
+    // Slideshow notes prepend a portrait cover crop (cover.fileId) that
+    // is not one of the posted slides; never return it as a photo.
+    let imageEntries = note.imageList;
+    if (slideshow && imageEntries.length >= 2 && note.cover?.fileId &&
+        xhsFileId(imageEntries[0]) === String(note.cover.fileId).replace(/^\/+/, '')) {
+      imageEntries = imageEntries.slice(1);
+    }
+    const picked = imageEntries.map((im) => ({
       im,
       u:
         im.urlDefault ||
@@ -832,6 +894,17 @@ async function parseXiaohongshu(origin, rawUrl) {
         }));
       }
     });
+    if (slideshow && media.length) {
+      const music = await xhsSlideshowMusic(note, streams);
+      if (music) {
+        media.push(audioItem(origin, music.url, {
+          thumbnail: originals[0] || '',
+          duration: music.duration,
+          ext: 'm4a',
+          extractAudio: true,
+        }));
+      }
+    }
   }
   if (!media.length) throw new Error('这条小红书笔记里没有找到可下载的图片或视频。');
   return {
@@ -857,6 +930,134 @@ function refererFor(host) {
   return 'https://www.xiaohongshu.com/';
 }
 
+/* ---- MP4 audio-track extraction (slideshow background music) ----
+   Pure box surgery, no transcoding: copy the AAC samples out of the
+   slideshow MP4 into a minimal .m4a (ftyp + moov with only the audio
+   trak + mdat). Lossless, so the result is honestly M4A, not MP3. */
+function mp4Boxes(buf, start, end) {
+  const boxes = [];
+  let at = start;
+  while (at + 8 <= end) {
+    let size = buf.readUInt32BE(at);
+    const type = buf.toString('ascii', at + 4, at + 8);
+    let header = 8;
+    if (size === 1) { size = Number(buf.readBigUInt64BE(at + 8)); header = 16; }
+    else if (size === 0) size = end - at;
+    if (size < header || at + size > end) break;
+    boxes.push({ type, start: at, size, header, end: at + size });
+    at += size;
+  }
+  return boxes;
+}
+function mp4Find(buf, start, end, type) {
+  return mp4Boxes(buf, start, end).find((b) => b.type === type) || null;
+}
+function mp4Box(type, payload) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(payload.length + 8, 0);
+  head.write(type, 4, 'ascii');
+  return Buffer.concat([head, payload]);
+}
+function extractMp4Audio(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16 || buf.toString('ascii', 4, 8) !== 'ftyp') return null;
+  const moov = mp4Find(buf, 0, buf.length, 'moov');
+  if (!moov) return null;
+  const mvhd = mp4Find(buf, moov.start + moov.header, moov.end, 'mvhd');
+  for (const trak of mp4Boxes(buf, moov.start + moov.header, moov.end).filter((b) => b.type === 'trak')) {
+    const mdia = mp4Find(buf, trak.start + trak.header, trak.end, 'mdia');
+    if (!mdia) continue;
+    const hdlr = mp4Find(buf, mdia.start + mdia.header, mdia.end, 'hdlr');
+    // hdlr payload: version/flags(4) + pre_defined(4) + handler_type(4)
+    if (!hdlr || buf.toString('ascii', hdlr.start + hdlr.header + 8, hdlr.start + hdlr.header + 12) !== 'soun') continue;
+    const minf = mp4Find(buf, mdia.start + mdia.header, mdia.end, 'minf');
+    const stbl = minf && mp4Find(buf, minf.start + minf.header, minf.end, 'stbl');
+    if (!stbl) return null;
+    const child = (t) => mp4Find(buf, stbl.start + stbl.header, stbl.end, t);
+    const stsd = child('stsd'), stts = child('stts'), stsc = child('stsc'),
+      stsz = child('stsz'), stco = child('stco') || child('co64');
+    if (!stsd || !stts || !stsc || !stsz || !stco) return null;
+    if (!buf.subarray(stsd.start, stsd.end).includes(Buffer.from('mp4a'))) return null;
+    // Sample sizes
+    const szAt = stsz.start + stsz.header;
+    const uniformSize = buf.readUInt32BE(szAt + 4);
+    const sampleCount = buf.readUInt32BE(szAt + 8);
+    if (!sampleCount || sampleCount > 200000) return null;
+    const sizes = [];
+    for (let i = 0; i < sampleCount; i++) {
+      sizes.push(uniformSize || buf.readUInt32BE(szAt + 12 + i * 4));
+    }
+    // Chunk offsets + samples-per-chunk runs
+    const coAt = stco.start + stco.header;
+    const chunkCount = buf.readUInt32BE(coAt + 4);
+    const offsets = [];
+    for (let i = 0; i < chunkCount; i++) {
+      offsets.push(stco.type === 'co64'
+        ? Number(buf.readBigUInt64BE(coAt + 8 + i * 8))
+        : buf.readUInt32BE(coAt + 8 + i * 4));
+    }
+    const scAt = stsc.start + stsc.header;
+    const scCount = buf.readUInt32BE(scAt + 4);
+    const scRuns = [];
+    for (let i = 0; i < scCount; i++) {
+      scRuns.push({
+        firstChunk: buf.readUInt32BE(scAt + 8 + i * 12),
+        perChunk: buf.readUInt32BE(scAt + 12 + i * 12),
+      });
+    }
+    const samples = [];
+    let sampleIdx = 0;
+    for (let c = 0; c < chunkCount && sampleIdx < sampleCount; c++) {
+      let perChunk = 0;
+      for (const run of scRuns) if (run.firstChunk <= c + 1) perChunk = run.perChunk;
+      let at = offsets[c];
+      for (let k = 0; k < perChunk && sampleIdx < sampleCount; k++, sampleIdx++) {
+        const size = sizes[sampleIdx];
+        if (!size || at + size > buf.length) return null;
+        samples.push(buf.subarray(at, at + size));
+        at += size;
+      }
+    }
+    if (samples.length !== sampleCount) return null;
+    const mdatPayload = Buffer.concat(samples);
+    // Rebuild stbl with a single chunk; stco offset patched below.
+    const stscNew = Buffer.alloc(8 + 4 + 4 + 12);
+    stscNew.write('stsc', 4, 'ascii');
+    stscNew.writeUInt32BE(stscNew.length, 0);
+    stscNew.writeUInt32BE(1, 12); // entry_count
+    stscNew.writeUInt32BE(1, 16); // first_chunk
+    stscNew.writeUInt32BE(sampleCount, 20); // samples_per_chunk
+    stscNew.writeUInt32BE(1, 24); // sample_description_index
+    const stcoNew = Buffer.alloc(8 + 4 + 4 + 4);
+    stcoNew.write('stco', 4, 'ascii');
+    stcoNew.writeUInt32BE(stcoNew.length, 0);
+    stcoNew.writeUInt32BE(1, 12); // entry_count; offset at 16
+    const copyBox = (b) => Buffer.from(buf.subarray(b.start, b.end));
+    const stblNew = mp4Box('stbl', Buffer.concat([
+      copyBox(stsd), copyBox(stts), stscNew, copyBox(stsz), stcoNew,
+    ]));
+    const minfChildren = mp4Boxes(buf, minf.start + minf.header, minf.end)
+      .filter((b) => b.type !== 'stbl').map(copyBox);
+    const minfNew = mp4Box('minf', Buffer.concat([...minfChildren, stblNew]));
+    const mdhd = mp4Find(buf, mdia.start + mdia.header, mdia.end, 'mdhd');
+    const mdiaNew = mp4Box('mdia', Buffer.concat([
+      ...(mdhd ? [copyBox(mdhd)] : []), copyBox(hdlr), minfNew,
+    ]));
+    const trakChildren = mp4Boxes(buf, trak.start + trak.header, trak.end)
+      .filter((b) => b.type !== 'mdia').map(copyBox);
+    const trakNew = mp4Box('trak', Buffer.concat([...trakChildren, mdiaNew]));
+    const ftyp = mp4Box('ftyp', Buffer.from('M4A \x00\x00\x00\x00M4A mp42isom', 'binary'));
+    const moovNew = mp4Box('moov', Buffer.concat([
+      ...(mvhd ? [copyBox(mvhd)] : []), trakNew,
+    ]));
+    const out = Buffer.concat([ftyp, moovNew, mp4Box('mdat', mdatPayload)]);
+    // Patch the single chunk offset to the mdat payload position.
+    const stcoAt = out.indexOf(Buffer.from('stco')) - 4;
+    out.writeUInt32BE(ftyp.length + moovNew.length + 8, stcoAt + 16);
+    return out;
+  }
+  return null;
+}
+
 async function handleMedia(req, res, url) {
   const target = url.searchParams.get('u') || '';
   let parsed;
@@ -871,6 +1072,58 @@ async function handleMedia(req, res, url) {
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     Referer: refererFor(host),
   };
+  if (url.searchParams.get('audio') === '1') {
+    // Slideshow background music: fetch the (small) slideshow MP4 and
+    // return only its AAC track as .m4a. Range is honored on the
+    // generated file so preview/download probing works like any media.
+    let upstream;
+    try {
+      upstream = await fetch(parsed.toString(), { headers, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+    } catch (e) {
+      return fail(req, res, '背景音乐获取失败，请重新解析。', 502);
+    }
+    if (!upstream.ok) {
+      try { await upstream.body?.cancel(); } catch (e) {}
+      return fail(req, res, `背景音乐获取失败（HTTP ${upstream.status}），链接可能已过期，请重新解析。`, 502);
+    }
+    const declared = parseInt(upstream.headers.get('Content-Length') || '0', 10);
+    if (declared > 40 * 1024 * 1024) {
+      try { await upstream.body?.cancel(); } catch (e) {}
+      return fail(req, res, '这个文件太大，拆不出背景音乐。', 502);
+    }
+    let audio = null;
+    try {
+      audio = extractMp4Audio(Buffer.from(await upstream.arrayBuffer()));
+    } catch (e) { audio = null; }
+    if (!audio || !audio.length) {
+      return fail(req, res, '这条笔记的背景音乐拆不出来，可以只存图片。', 502);
+    }
+    const out = { ...corsHeaders(req), 'Content-Type': 'audio/mp4', 'Accept-Ranges': 'bytes' };
+    const name = url.searchParams.get('name');
+    if (name) {
+      const safe = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+      out['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`;
+    }
+    let status = 200;
+    let body = audio;
+    const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (rangeMatch && (rangeMatch[1] || rangeMatch[2])) {
+      let start = rangeMatch[1] ? parseInt(rangeMatch[1], 10) : Math.max(0, audio.length - parseInt(rangeMatch[2], 10));
+      let end = rangeMatch[1] && rangeMatch[2] ? parseInt(rangeMatch[2], 10) : audio.length - 1;
+      start = Math.min(start, audio.length - 1);
+      end = Math.min(end, audio.length - 1);
+      if (end >= start) {
+        status = 206;
+        body = audio.subarray(start, end + 1);
+        out['Content-Range'] = `bytes ${start}-${end}/${audio.length}`;
+      }
+    }
+    out['Content-Length'] = String(body.length);
+    res.writeHead(status, out);
+    res.end(body);
+    reportUsage(body.length);
+    return;
+  }
   if (req.headers.range) headers.Range = req.headers.range;
 
   let upstream;
