@@ -1417,7 +1417,7 @@
       <div class="settings-hint">
         <strong>两个小助手，分工不同：</strong><br />
         国内链接（小红书 / 抖音 / 哔哩哔哩）走<strong>国内小助手</strong>，海外链接（Instagram / 脆 Threads）走<strong>海外小助手</strong>；X（推特）页面自己解析，下载时走海外小助手转拿。<br /><br />
-        国内小助手还没填时，国内链接会先走海外小助手（小红书可能被拦到登录页）。
+        国内小助手已内置，朋友打开即可用；如需换自己的可在下面改。
       </div>
       <label for="proxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px;color:var(--text-main);">海外小助手地址（IG / 脆等）</label>
       <input
@@ -1428,16 +1428,16 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书 / 抖音 / B站，可选）</label>
+      <label for="cnProxyUrlInput" style="display:block;font-size:12.5px;font-weight:700;margin:12px 0 6px;color:var(--text-main);">国内小助手地址（小红书 / 抖音 / B站，已内置）</label>
       <input
         type="url"
         id="cnProxyUrlInput"
         class="settings-input"
-        placeholder="例如：https://xxxx.scf.tencentcs.com/api/parse"
+        placeholder="已内置，留空保存会自动恢复内置地址"
         autocomplete="off"
         spellcheck="false"
       />
-      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">填了之后，小红书、抖音、B站链接自动走国内小助手；留空则先走海外小助手。只填域名也可以，保存时会自动补 /api/parse。</div>
+      <div style="font-size:12px;color:var(--text-muted,#888);margin-top:4px;">国内小助手已内置，朋友打开即可用；如需换自己的可改，留空保存会自动恢复内置地址。只填域名也可以，保存时会自动补 /api/parse。</div>
       <div class="btn-row" style="margin-top:6px;">
         <button type="button" class="btn btn-ghost btn-sm" id="btnClearProxy">清除</button>
         <button type="button" class="btn btn-soft btn-sm" id="btnCloseSettings">取消</button>
@@ -1484,7 +1484,7 @@
         isBatchDownloading: false,
         history: [],
         proxyUrl: 'https://media-downloader.miaomiao-media.workers.dev/api/parse',
-        cnProxyUrl: '',
+        cnProxyUrl: 'https://media-doader-cn-kgmtbgezgo.cn-shenzhen.fcapp.run/api/parse',
         confirmCallback: null
       };
 
@@ -1624,17 +1624,18 @@
       }
 
       const DEFAULT_PROXY_URL = 'https://media-downloader.miaomiao-media.workers.dev/api/parse';
+      const DEFAULT_CN_PROXY_URL = 'https://media-doader-cn-kgmtbgezgo.cn-shenzhen.fcapp.run/api/parse';
       function loadSettings() {
         try {
           const raw = localStorage.getItem(SETTINGS_KEY);
-          if (!raw) return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: '' };
+          if (!raw) return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: DEFAULT_CN_PROXY_URL };
           const obj = JSON.parse(raw) || {};
           return {
             proxyUrl: (typeof obj.proxyUrl === 'string') ? obj.proxyUrl.trim() : '',
-            cnProxyUrl: (typeof obj.cnProxyUrl === 'string') ? obj.cnProxyUrl.trim() : ''
+            cnProxyUrl: (typeof obj.cnProxyUrl === 'string' && obj.cnProxyUrl.trim()) ? obj.cnProxyUrl.trim() : DEFAULT_CN_PROXY_URL
           };
         } catch (err) {
-          return { proxyUrl: '', cnProxyUrl: '' };
+          return { proxyUrl: DEFAULT_PROXY_URL, cnProxyUrl: DEFAULT_CN_PROXY_URL };
         }
       }
 
@@ -3759,11 +3760,11 @@
 
       el.btnClearProxy.addEventListener('click', () => {
         el.proxyUrlInput.value = '';
-        el.cnProxyUrlInput.value = '';
-        state.cnProxyUrl = '';
+        el.cnProxyUrlInput.value = DEFAULT_CN_PROXY_URL;
+        state.cnProxyUrl = DEFAULT_CN_PROXY_URL;
         saveProxyUrl('');
         closeSettings();
-        showToast('已清除自定义解析后端');
+        showToast('已恢复内置国内小助手');
       });
 
       el.btnSaveSettings.addEventListener('click', () => {
@@ -3773,7 +3774,7 @@
           showToast('请输入以 https:// 开头的有效接口地址');
           return;
         }
-        state.cnProxyUrl = cnVal;
+        state.cnProxyUrl = cnVal || DEFAULT_CN_PROXY_URL;
         saveProxyUrl(val);
         closeSettings();
         showToast((val || cnVal) ? '已保存小助手地址' : '已切换为纯前端直连模式');
