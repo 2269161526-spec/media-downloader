@@ -9,7 +9,7 @@
   "display": "fullscreen",
   "orientation": "portrait",
   "background_color": "#ffe9f1",
-  "theme_color": "#ffe9f1",
+  "theme_color": "#ec749f",
   "icons": [
     {
       "src": "icon.svg",
