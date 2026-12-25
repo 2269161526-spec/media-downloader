@@ -69,6 +69,7 @@
       padding: calc(env(safe-area-inset-top, 0px) + 14px) 14px calc(36px + env(safe-area-inset-bottom, 0px));
     }
 
+    [hidden] { display: none !important; }
     .app-shell { width: 100%; max-width: 520px; margin: 0 auto; }
 
     .header { display: flex; align-items: center; gap: 12px; padding: 8px 4px 16px; }
@@ -130,8 +131,24 @@
       font-size: 13.5px; padding: 10px 14px; min-height: 42px;
     }
 
-    .action-row { display: flex; gap: 10px; margin-top: 14px; }
-    .action-row .btn-primary { flex: 1; }
+    .action-row {
+      display: flex; gap: 8px; margin-top: 14px;
+      position: sticky; top: calc(env(safe-area-inset-top, 0px) + 8px); z-index: 20;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      padding: 8px; border-radius: var(--radius-pill);
+      box-shadow: var(--shadow-soft);
+    }
+    .action-row .btn { white-space: nowrap; }
+    .action-row .btn-primary {
+      flex: 1.25; font-size: 14px; padding: 10px 12px; min-height: 42px;
+    }
+    .action-row .btn-soft {
+      flex: 1; font-size: 13px; padding: 10px 10px; min-height: 42px;
+    }
+    .action-row .btn-ghost {
+      flex: 0 0 auto; font-size: 13px; padding: 10px 8px; min-height: 42px;
+    }
     .summary-line { font-size: 13px; color: var(--text-sub); margin-top: 12px; text-align: center; }
     .summary-line strong { color: var(--rose-err-text); }
 
@@ -222,13 +239,13 @@
 
       <div id="summaryLine" class="summary-line" hidden></div>
 
-      <div id="photoList"></div>
-
       <div class="action-row" id="actionRow" hidden>
         <button class="btn btn-primary" id="cleanAllBtn">一键清理全部</button>
         <button class="btn btn-soft" id="downloadAllBtn" hidden>全部下载</button>
         <button class="btn btn-ghost" id="clearBtn">清空</button>
       </div>
+
+      <div id="photoList"></div>
     </section>
 
     <section class="card">
