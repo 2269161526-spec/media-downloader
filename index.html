@@ -363,6 +363,21 @@
       border-radius: var(--radius-sm);
     }
 
+    .btn-clear-deep {
+      background: linear-gradient(135deg, #ec749f 0%, #e05c8c 100%);
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-weight: 700;
+      box-shadow: 0 4px 12px rgba(224, 92, 140, 0.32);
+      cursor: pointer;
+    }
+
+    .btn-clear-deep:hover:not(:disabled) {
+      background: linear-gradient(135deg, #e05c8c 0%, #d64f80 100%);
+    }
+
     /* Quick Tips */
     .support-bar {
       display: flex;
@@ -1288,7 +1303,7 @@
             <span class="chip">小红书</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="help-toggle" id="btnClearInput" style="color:var(--text-muted);display:none;">清空</button>
+            <button type="button" class="help-toggle btn-clear-deep" id="btnClearInput" style="display:none;">清空</button>
             <button type="button" class="help-toggle" id="btnToggleHelp">
               使用说明
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -1379,7 +1394,7 @@
     <section class="card history-view" id="historyView">
       <div class="history-header">
         <h2 class="history-title">解析历史记录</h2>
-        <button type="button" class="btn btn-ghost btn-sm" id="btnClearHistory" style="display:none;">清空历史</button>
+        <button type="button" class="btn btn-sm btn-clear-deep" id="btnClearHistory" style="display:none;">清空历史</button>
       </div>
       <div class="history-list" id="historyList"></div>
       <div class="empty-state" id="historyEmpty">
