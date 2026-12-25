@@ -17,7 +17,8 @@ const UA_DESKTOP =
 // Only the downloader page may call this from a browser. Origin can be
 // spoofed by non-browser clients, so this is a speed bump, not real auth;
 // the real cost guardrails are SCF max-concurrency + budget alert (README).
-const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || 'https://2269161526-spec.github.io';
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || 'https://miaomiao1102.github.io,https://2269161526-spec.github.io').split(',').map((x) => x.trim()).filter(Boolean);
+const ALLOWED_ORIGIN = ALLOWED_ORIGINS[0];
 
 // ---- Usage reporting (total traffic counter, all users) ----
 // Every byte streamed to a user is reported to the overseas helper's
@@ -45,7 +46,7 @@ function reportUsage(bytes) {
 function corsHeaders(req) {
   const origin = req.headers.origin || '';
   return {
-    'Access-Control-Allow-Origin': origin === ALLOWED_ORIGIN ? origin : ALLOWED_ORIGIN,
+    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGIN,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Accept, Range',
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Disposition, Content-Type',
@@ -919,7 +920,7 @@ const server = http.createServer(async (req, res) => {
     // Browser calls must come from the downloader page. Requests with no
     // Origin (curl, health checks) are allowed but rate-limited; see README.
     const origin = req.headers.origin || '';
-    if (origin && origin !== ALLOWED_ORIGIN) {
+    if (origin && !ALLOWED_ORIGINS.includes(origin)) {
       return fail(req, res, '不允许的来源。', 403);
     }
 

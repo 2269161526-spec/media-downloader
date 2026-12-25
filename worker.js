@@ -41,7 +41,8 @@ function fail(message, status = 422) {
 // consistent and increments are read-modify-write, so under heavy
 // concurrency a report can be lost: this is a close estimate, not billing.
 const USAGE_QUOTA_BYTES = 20 * 1024 * 1024 * 1024;
-const USAGE_PAGE_ORIGIN = "https://2269161526-spec.github.io";
+const USAGE_PAGE_ORIGINS = ["https://miaomiao1102.github.io", "https://2269161526-spec.github.io"];
+const USAGE_PAGE_ORIGIN = USAGE_PAGE_ORIGINS[0];
 
 function usageMonthKey(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -51,12 +52,12 @@ function usageMonthKey(date = new Date()) {
   const m = parts.find((p) => p.type === "month").value;
   return `${y}-${m}`;
 }
-function usageJson(data, status = 200) {
+function usageJson(data, status = 200, origin = "") {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": USAGE_PAGE_ORIGIN,
+      "Access-Control-Allow-Origin": USAGE_PAGE_ORIGINS.includes(origin) ? origin : USAGE_PAGE_ORIGIN,
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Accept, Range",
       "Cache-Control": "no-store",
@@ -66,14 +67,14 @@ function usageJson(data, status = 200) {
 }
 async function handleUsageGet(request, env) {
   const origin = request.headers.get("Origin") || "";
-  if (origin && origin !== USAGE_PAGE_ORIGIN) {
-    return usageJson({ error: "不允许的来源。" }, 403);
+  if (origin && !USAGE_PAGE_ORIGINS.includes(origin)) {
+    return usageJson({ error: "不允许的来源。" }, 403, origin);
   }
   if (!env || !env.USAGE_KV) return usageJson({ error: "用量账本未配置。" }, 500);
   const month = usageMonthKey();
   const raw = await env.USAGE_KV.get(`usage:${month}`);
   const bytes = Math.max(0, parseInt(raw || "0", 10) || 0);
-  return usageJson({ month, bytes, quotaBytes: USAGE_QUOTA_BYTES });
+  return usageJson({ month, bytes, quotaBytes: USAGE_QUOTA_BYTES }, 200, origin);
 }
 async function handleUsageReport(request, env) {
   if (!env || !env.USAGE_KV || !env.USAGE_SECRET) {
@@ -98,8 +99,8 @@ async function handleUsageReport(request, env) {
 
 async function handleUsageReportPage(request, env) {
   const origin = request.headers.get("Origin") || "";
-  if (origin !== USAGE_PAGE_ORIGIN) {
-    return usageJson({ error: "不允许的来源。" }, 403);
+  if (!USAGE_PAGE_ORIGINS.includes(origin)) {
+    return usageJson({ error: "不允许的来源。" }, 403, origin);
   }
   if (!env || !env.USAGE_KV) return usageJson({ error: "用量账本未配置。" }, 500);
   let body;
@@ -113,7 +114,7 @@ async function handleUsageReportPage(request, env) {
   const current = Math.max(0, parseInt((await env.USAGE_KV.get(key)) || "0", 10) || 0);
   const total = current + bytes;
   await env.USAGE_KV.put(key, String(total));
-  return usageJson({ month, bytes: total, quotaBytes: USAGE_QUOTA_BYTES });
+  return usageJson({ month, bytes: total, quotaBytes: USAGE_QUOTA_BYTES }, 200, origin);
 }
 
 function decodeHtml(s) {

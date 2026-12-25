@@ -1,5 +1,7 @@
 # 一键解析 · 多平台媒体保存
 
+在线使用：https://miaomiao1102.github.io/media-downloader/
+
 粘贴推特（X）、IG、抖音、B站、小红书、Threads 的帖子链接，解析出图片和视频并下载到手机。
 
 - `index.html`：网页本体（单文件），用手机 Chrome 打开后可添加到主屏幕当快捷方式。

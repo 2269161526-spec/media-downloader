@@ -27,7 +27,7 @@
 4. 高级配置：内存 **256MB**，执行超时 **60 秒**，
    启动命令保持默认（包里已有 `scf_bootstrap`，以包里的为准）。
 5. 函数 URL 配置：启用**公网访问**，授权类型选 **开放**（免认证）。
-   CORS 启用：Allow-Origin 填 `https://2269161526-spec.github.io`，
+   CORS 启用：Allow-Origin 填 `https://miaomiao1102.github.io`，
    Allow-Methods 填 `GET,POST,OPTIONS`，
    Allow-Headers 填 `Content-Type,Accept,Range`，
    Expose-Headers 填 `Content-Length,Content-Range,Content-Disposition,Content-Type`。
@@ -67,3 +67,20 @@
   所以 B站大视频也能下；视频在线预览走浏览器自己的分段请求。
   万一某段失败页面会如实报错，重新解析再试。
 - 只处理公开内容；私密/已删除/需登录的内容拿不到，不绕过登录。
+
+## 部署状态（2026-12-25）
+
+已部署到腾讯云 SCF（广州，Web 函数 + 函数 URL 开放公网访问）。
+函数 URL 不写进仓库/公开文件，只填在下载页面设置「国内小助手地址」里（浏览器本地保存）。
+线上实测通过：小红书笔记图片、抖音图文图片+背景音乐 MP3、B站视频多清晰度，
+媒体代理 Range 均正常；CORS 预检正常，非下载页来源被 403 拒绝。
+首次调用约 10 秒（冷启动+解析），之后约 1.5–3 秒。
+
+## 小红书无水印原图（2026-12-25 修复）
+
+笔记数据里的图片地址（`url`/`urlDefault`，如 `!h5_1080jpg` 版式）
+带中央「小红书」水印且被缩小。代码改为用 `fileId` 构造
+`https://sns-img-qc.xhscdn.com/<fileId>` 无水印原图，探活确认能拿到
+图片字节才使用，拿不到回退原地址。实测她那条笔记：旧版
+1080×1609 / 264,093 字节带水印 → 原图 1179×1756 / 402,395 字节无水印。
+视频走 stream masterUrl 直链，本身无水印版式。
