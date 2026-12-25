@@ -8,8 +8,8 @@
   "scope": "/media-downloader/",
   "display": "fullscreen",
   "orientation": "portrait",
-  "background_color": "#fff6f9",
-  "theme_color": "#fff6f9",
+  "background_color": "#ffe9f1",
+  "theme_color": "#ffe9f1",
   "icons": [
     {
       "src": "icon.svg",
