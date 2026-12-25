@@ -1,7 +1,12 @@
 // 一键解析 · 多平台媒体保存 —— 解析后端 (Cloudflare Worker)
 // POST /api/parse  {url, platform} -> {authorName, authorHandle, authorAvatar, text, postId, media:[...]}
 // GET  /api/media?u=<encoded media url>&name=<filename> -> proxied file with CORS + Content-Disposition
+// GET  /api/usage -> {month, bytes, quotaBytes} domestic-helper total traffic this month (all users)
+// POST /api/usage/report {bytes, month} + x-usage-secret header -> increments the counter (domestic helper only)
 // Only public pages / public endpoints are used. No cookies, no login bypass.
+// Usage counter lives in KV binding USAGE_KV; the shared secret is the
+// USAGE_SECRET Worker secret binding. Neither value is in this repo file:
+// deployed bindings carry them, this file only reads env.
 
 const UA_DESKTOP =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -25,6 +30,68 @@ function json(data, status = 200) {
 }
 function fail(message, status = 422) {
   return json({ error: message }, status);
+}
+
+/* ---------------- Domestic-helper usage counter ---------------- */
+// The domestic helper (Aliyun FC) reports every byte it streams to users
+// here, so the page can show one total for everybody (owner + friends)
+// against Aliyun's 20 GB/month free mainland traffic. KV is eventually
+// consistent and increments are read-modify-write, so under heavy
+// concurrency a report can be lost: this is a close estimate, not billing.
+const USAGE_QUOTA_BYTES = 20 * 1024 * 1024 * 1024;
+const USAGE_PAGE_ORIGIN = "https://2269161526-spec.github.io";
+
+function usageMonthKey(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit",
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === "year").value;
+  const m = parts.find((p) => p.type === "month").value;
+  return `${y}-${m}`;
+}
+function usageJson(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": USAGE_PAGE_ORIGIN,
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Accept, Range",
+      "Cache-Control": "no-store",
+      Vary: "Origin",
+    },
+  });
+}
+async function handleUsageGet(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  if (origin && origin !== USAGE_PAGE_ORIGIN) {
+    return usageJson({ error: "不允许的来源。" }, 403);
+  }
+  if (!env || !env.USAGE_KV) return usageJson({ error: "用量账本未配置。" }, 500);
+  const month = usageMonthKey();
+  const raw = await env.USAGE_KV.get(`usage:${month}`);
+  const bytes = Math.max(0, parseInt(raw || "0", 10) || 0);
+  return usageJson({ month, bytes, quotaBytes: USAGE_QUOTA_BYTES });
+}
+async function handleUsageReport(request, env) {
+  if (!env || !env.USAGE_KV || !env.USAGE_SECRET) {
+    return usageJson({ error: "用量账本未配置。" }, 500);
+  }
+  if ((request.headers.get("x-usage-secret") || "") !== env.USAGE_SECRET) {
+    return usageJson({ error: "不允许。" }, 403);
+  }
+  let body;
+  try { body = await request.json(); } catch (e) { return usageJson({ error: "请求格式不对。" }, 400); }
+  const bytes = Math.floor(Number(body.bytes) || 0);
+  if (bytes <= 0 || bytes > 2 * 1024 * 1024 * 1024) {
+    return usageJson({ error: "字节数无效。" }, 400);
+  }
+  const month = /^\d{4}-\d{2}$/.test(String(body.month || "")) ? String(body.month) : usageMonthKey();
+  const key = `usage:${month}`;
+  const current = Math.max(0, parseInt((await env.USAGE_KV.get(key)) || "0", 10) || 0);
+  const total = current + bytes;
+  await env.USAGE_KV.put(key, String(total));
+  return usageJson({ month, bytes: total, quotaBytes: USAGE_QUOTA_BYTES });
 }
 
 function decodeHtml(s) {
@@ -1192,9 +1259,16 @@ async function handleMedia(request, url) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
+    if (url.pathname === "/api/usage" && request.method === "GET") {
+      return handleUsageGet(request, env);
+    }
+    if (url.pathname === "/api/usage/report" && request.method === "POST") {
+      return handleUsageReport(request, env);
+    }
 
     if (url.pathname === "/api/media" && request.method === "GET") {
       return handleMedia(request, url);

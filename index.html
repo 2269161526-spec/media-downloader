@@ -1211,6 +1211,52 @@
       margin-bottom: 14px;
     }
 
+    /* Domestic helper monthly traffic estimate */
+    .quota-card {
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(236, 116, 159, 0.18);
+      border-radius: var(--radius-md, 18px);
+      padding: 12px 14px;
+      margin: 0 0 14px;
+      box-shadow: 0 6px 18px rgba(236, 116, 159, 0.10);
+    }
+    .quota-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 8px;
+    }
+    .quota-note {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted, #a08a96);
+      white-space: nowrap;
+    }
+    .quota-track {
+      height: 12px;
+      border-radius: 999px;
+      background: #f9d7e4;
+      overflow: hidden;
+    }
+    .quota-fill {
+      height: 100%;
+      width: 0%;
+      min-width: 0;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f9a8c9 0%, #f185ad 45%, #ec749f 75%, #e05c8c 100%);
+      transition: width 0.5s ease;
+    }
+    .quota-text {
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--text-sub);
+    }
+    .quota-text strong { color: #e05c8c; }
+
     @media (max-width: 380px) {
       .header {
         flex-direction: column;
@@ -1246,6 +1292,16 @@
         </nav>
       </div>
     </header>
+
+    <!-- Domestic helper monthly traffic total (all users combined) -->
+    <section class="quota-card" aria-label="国内小助手本月总流量">
+      <div class="quota-head">
+        <span>国内小助手本月总流量</span>
+        <span class="quota-note">所有人合计</span>
+      </div>
+      <div class="quota-track"><div class="quota-fill" id="quotaFill"></div></div>
+      <div class="quota-text" id="quotaText">已用 0 MB / 20 GB · 还剩 <strong>20.00 GB</strong></div>
+    </section>
 
     <!-- Main Parse View -->
     <main id="parseView">
@@ -1439,6 +1495,8 @@
 
       const STORAGE_KEY = 'oneclick_media_saver_history_v1';
       const MAX_HISTORY = 30;
+      const QUOTA_KEY = 'oneclick_cn_traffic_estimate_v1';
+      const QUOTA_LIMIT_BYTES = 20 * 1024 * 1024 * 1024;
 
       const PLATFORM_NAMES = {
         twitter: 'X / 推特',
@@ -1521,6 +1579,8 @@
         historyList: document.getElementById('historyList'),
         historyEmpty: document.getElementById('historyEmpty'),
         btnClearHistory: document.getElementById('btnClearHistory'),
+        quotaFill: document.getElementById('quotaFill'),
+        quotaText: document.getElementById('quotaText'),
         lightboxModal: document.getElementById('lightboxModal'),
         lightboxImg: document.getElementById('lightboxImg'),
         btnCloseLightbox: document.getElementById('btnCloseLightbox'),
@@ -1587,6 +1647,59 @@
           // Storage quota or privacy mode fallback
         }
         renderHistory();
+      }
+
+      // Monthly domestic-helper traffic TOTAL for all users: the domestic
+      // helper reports every streamed byte to the overseas helper's ledger
+      // (GET /api/usage). Local per-device counting remains only as an
+      // offline fallback if the ledger cannot be reached.
+      function quotaMonthKey() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      }
+      function loadQuotaUsed() {
+        try {
+          const raw = localStorage.getItem(QUOTA_KEY);
+          if (!raw) return 0;
+          const parsed = JSON.parse(raw);
+          if (!parsed || parsed.month !== quotaMonthKey()) return 0;
+          return Math.max(0, Number(parsed.bytes) || 0);
+        } catch (err) { return 0; }
+      }
+      function formatQuotaBytes(bytes) {
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+        if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+        return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      }
+      let quotaTotalBytes = null; // null = ledger not loaded yet
+      function renderQuota() {
+        if (!el.quotaFill || !el.quotaText) return;
+        const used = quotaTotalBytes !== null ? quotaTotalBytes : loadQuotaUsed();
+        const remain = Math.max(0, QUOTA_LIMIT_BYTES - used);
+        const pct = Math.min(100, (used / QUOTA_LIMIT_BYTES) * 100);
+        el.quotaFill.style.width = `${pct}%`;
+        el.quotaText.innerHTML = `已用 ${formatQuotaBytes(used)} / 20 GB · 还剩 <strong>${formatQuotaBytes(remain)}</strong>（${pct.toFixed(pct < 1 && used > 0 ? 2 : 1)}%）`;
+      }
+      async function refreshQuotaTotal() {
+        try {
+          const origin = new URL(state.proxyUrl).origin;
+          const res = await fetch(`${origin}/api/usage`, { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (typeof data.bytes === 'number' && data.bytes >= 0) {
+            quotaTotalBytes = data.bytes;
+            renderQuota();
+          }
+        } catch (err) { /* keep local fallback */ }
+      }
+      function recordDomesticDownload(platform, bytes) {
+        if (!DOMESTIC_PLATFORMS.includes(platform) || !bytes || bytes <= 0) return;
+        const used = loadQuotaUsed() + bytes;
+        try {
+          localStorage.setItem(QUOTA_KEY, JSON.stringify({ month: quotaMonthKey(), bytes: used }));
+        } catch (err) {}
+        renderQuota();
+        setTimeout(refreshQuotaTotal, 1500);
       }
 
       function addHistoryItem(post) {
@@ -3254,6 +3367,7 @@
           }, isImage ? 'image' : isAudio ? 'audio' : 'video');
 
           state.blobCache[idx] = { blobUrl: result.blobUrl, blob: result.blob, filename };
+          recordDomesticDownload(post.platform, result.size);
 
           progBar.classList.remove('indeterminate');
           progBar.style.width = '100%';
@@ -3695,6 +3809,8 @@
       // Init
       state.history = loadHistory();
       renderHistory();
+      renderQuota();
+      refreshQuotaTotal();
       updateInputDetection();
     })();
   </script>

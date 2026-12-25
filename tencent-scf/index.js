@@ -19,6 +19,29 @@ const UA_DESKTOP =
 // the real cost guardrails are SCF max-concurrency + budget alert (README).
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || 'https://2269161526-spec.github.io';
 
+// ---- Usage reporting (total traffic counter, all users) ----
+// Every byte streamed to a user is reported to the overseas helper's
+// ledger so the page quota bar shows owner + friends combined against
+// Aliyun's 20 GB/month free mainland traffic. Fire-and-forget: failures
+// are ignored and never slow or break a download.
+const USAGE_REPORT_URL = process.env.USAGE_REPORT_URL || 'https://media-downloader.miaomiao-media.workers.dev/api/usage/report';
+const USAGE_SECRET = process.env.USAGE_SECRET || '';
+function usageMonthKey() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000); // Asia/Shanghai
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+function reportUsage(bytes) {
+  if (!USAGE_SECRET || !bytes || bytes <= 0) return;
+  try {
+    fetch(USAGE_REPORT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-usage-secret': USAGE_SECRET },
+      body: JSON.stringify({ bytes: Math.floor(bytes), month: usageMonthKey() }),
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 function corsHeaders(req) {
   const origin = req.headers.origin || '';
   return {
@@ -33,6 +56,7 @@ function sendJson(req, res, data, status = 200) {
   const body = JSON.stringify(data);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(req) });
   res.end(body);
+  reportUsage(Buffer.byteLength(body));
 }
 function fail(req, res, message, status = 422) {
   sendJson(req, res, { error: message }, status);
@@ -69,6 +93,7 @@ function decodeHtml(s) {
 async function fetchText(url, opts = {}) {
   const res = await fetch(url, {
     redirect: 'follow',
+    signal: opts.signal || AbortSignal.timeout(15000),
     headers: {
       'User-Agent': opts.ua || UA_MOBILE,
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
@@ -127,6 +152,7 @@ async function resolveUrl(url, ua) {
   try {
     const res = await fetch(url, {
       redirect: "follow",
+      signal: AbortSignal.timeout(15000),
       headers: { "User-Agent": ua || UA_MOBILE, "Accept-Language": "zh-CN,zh;q=0.9" },
     });
     // drain a little so the connection can close cleanly
@@ -499,6 +525,7 @@ function xhsNoteFromRawHtml(html, targetId) {
   const seg = html.slice(Math.max(0, at - 20000), at + 200000);
   const clean = (u) => decodeHtml(u).replace(/\\u002F/gi, '/');
   const masterUrls = [...seg.matchAll(/"masterUrl":"([^"]+)"/g)].map((m) => clean(m[1]));
+  const originVideoKey = clean((seg.match(/"originVideoKey":"([^"]+)"/) || [])[1] || '');
   const imageUrls = [];
   const seenFile = new Set();
   for (const m of seg.matchAll(/"urlDefault":"([^"]+)"/g)) {
@@ -506,18 +533,21 @@ function xhsNoteFromRawHtml(html, targetId) {
     const key = u.split('!')[0].split('?')[0];
     if (!seenFile.has(key)) { seenFile.add(key); imageUrls.push(u); }
   }
-  if (!masterUrls.length && !imageUrls.length) return null;
+  if (!masterUrls.length && !originVideoKey && !imageUrls.length) return null;
   const title = (seg.match(/"title":"([^"]*)"/) || [])[1] || '';
   const nick = (seg.match(/"nickName":"([^"]*)"/) || [])[1] || '';
   return {
     noteId: targetId,
     title: decodeHtml(title),
     desc: '',
-    type: masterUrls.length ? 'video' : 'normal',
+    type: masterUrls.length || originVideoKey ? 'video' : 'normal',
     user: { nickName: decodeHtml(nick), userId: 'xiaohongshu', avatar: '' },
     imageList: imageUrls.map((u) => ({ urlDefault: u })),
-    video: masterUrls.length
-      ? { media: { stream: { h264: masterUrls.map((u) => ({ masterUrl: u })) } } }
+    video: masterUrls.length || originVideoKey
+      ? {
+          consumer: originVideoKey ? { originVideoKey } : {},
+          media: { stream: { h264: masterUrls.map((u) => ({ masterUrl: u })) } },
+        }
       : null,
   };
 }
@@ -545,8 +575,98 @@ async function xhsAttemptShortLink(shortUrl, ua) {
   } catch (e) { return ''; }
 }
 
+
+// The imageList url/urlDefault renditions (e.g. !h5_1080jpg) carry a
+// center Xiaohongshu watermark and are downscaled. The unwatermarked
+// original lives at sns-img-qc.xhscdn.com/<fileId> (verified: larger
+// dimensions, no watermark). Derive fileId from the note data when
+// present, else from the rendition URL path
+// (/<date>/<hash>/<fileId>!<style>), probe it, and only use it when it
+// actually returns image bytes; otherwise keep the rendition URL.
+function xhsFileId(im, fallbackUrl) {
+  if (im?.fileId) return String(im.fileId).replace(/^\/+/, '');
+  const raw = fallbackUrl || im?.urlDefault || im?.url || '';
+  try {
+    const u = new URL(raw.startsWith('//') ? 'https:' + raw : raw);
+    if (u.hostname === 'ci.xiaohongshu.com') return u.pathname.replace(/^\/+/, '');
+    const parts = u.pathname.split('/').filter(Boolean);
+    // /<yyyymmddhhmm>/<hash>/<fileId...>!<style>
+    if (parts.length >= 3 && /^\d{8,}$/.test(parts[0])) {
+      return parts.slice(2).join('/').split('!')[0];
+    }
+    const at = parts.findIndex((x) => /^(notes_pre_post|spectrum|notes_uhdr|notes_moore)$/.test(x));
+    if (at >= 0) return parts.slice(at).join('/').split('!')[0];
+  } catch (e) {}
+  return '';
+}
+async function probeXhsImage(url) {
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA_DESKTOP, Referer: 'https://www.xiaohongshu.com/', Range: 'bytes=0-1023' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok && res.status !== 206) { try { await res.body?.cancel(); } catch (e) {} return false; }
+    const ct = res.headers.get('Content-Type') || '';
+    if (!/^image\//i.test(ct) && !/octet-stream/i.test(ct)) { try { await res.body?.cancel(); } catch (e) {} return false; }
+    if (!res.body) return false;
+    const reader = res.body.getReader();
+    const { done, value } = await reader.read();
+    try { await reader.cancel(); } catch (e) {}
+    return !done && !!value && value.byteLength > 0;
+  } catch (e) { return false; }
+}
+async function xhsOriginalImage(im, fallbackUrl) {
+  const fileId = xhsFileId(im, fallbackUrl);
+  if (!fileId) return fallbackUrl;
+  const candidate = `https://sns-img-qc.xhscdn.com/${fileId}`;
+  if (candidate === fallbackUrl) return fallbackUrl;
+  return (await probeXhsImage(candidate)) ? candidate : fallbackUrl;
+}
+
+// The stream.h264 masterUrl copy served to the mobile page has the
+// Xiaohongshu badge + author overlay burned into the corners (verified
+// by frame extraction). The unwatermarked original file lives at
+// sns-video-bd.xhscdn.com/<video.consumer.originVideoKey> (verified:
+// 1080x1920 HEVC, no corner marks, vs 720x1280 watermarked masterUrl).
+// Probe candidates and only use one that returns real MP4 bytes
+// (ftyp box). Per user instruction the watermarked stream copy is
+// never returned: if the original cannot be obtained, parse fails
+// with an honest error instead of silently giving a watermarked file.
+async function probeXhsVideo(url) {
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA_DESKTOP, Referer: 'https://www.xiaohongshu.com/', Range: 'bytes=0-1023' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok && res.status !== 206) { try { await res.body?.cancel(); } catch (e) {} return false; }
+    if (!res.body) return false;
+    const reader = res.body.getReader();
+    const { done, value } = await reader.read();
+    try { await reader.cancel(); } catch (e) {}
+    if (done || !value || value.byteLength < 12) return false;
+    return String.fromCharCode(...value.slice(4, 8)) === 'ftyp';
+  } catch (e) { return false; }
+}
+async function xhsOriginVideo(note) {
+  const key = String(note.video?.consumer?.originVideoKey || '').replace(/^\/+/, '');
+  if (!key || /[\s"'<>]/.test(key)) return null;
+  let width = 0, height = 0;
+  try {
+    const v2 = JSON.parse(note.video?.mediaV2 || '{}');
+    width = v2.video?.width || 0;
+    height = v2.video?.height || 0;
+  } catch (e) {}
+  for (const host of ['sns-video-bd', 'sns-video-qc', 'sns-video-al', 'sns-video-hw']) {
+    const candidate = `https://${host}.xhscdn.com/${key}`;
+    if (await probeXhsVideo(candidate)) return { url: candidate, width, height };
+  }
+  return null;
+}
+
 async function parseXiaohongshu(origin, rawUrl) {
-  const isShort = /xhslink\.com/i.test(rawUrl);
+  const isShort = /xhslink\.(com|cn)/i.test(rawUrl);
   let resolved = rawUrl;
   let shortCookie = '';
   if (isShort) {
@@ -617,35 +737,46 @@ async function parseXiaohongshu(origin, rawUrl) {
   const streamObj = note.video?.media?.stream || {};
   const streams = streamObj.h264 || streamObj.h265 || streamObj.av1 ||
     Object.values(streamObj).find((v) => Array.isArray(v) && v.length) || [];
-  if (streams.length) {
-    const sorted = [...streams].sort((a, b) => (b.height || 0) - (a.height || 0));
-    const variants = sorted
-      .filter((st) => st.masterUrl || st.backupUrls?.[0])
-      .map((st) => ({
-        url: st.masterUrl || st.backupUrls[0],
-        label: st.height ? `${st.height}P` : '默认画质',
-        width: st.width || 0,
-        height: st.height || 0,
-      }));
-    if (variants.length) {
-      media.push(videoItem(origin, variants[0].url, {
-        variants,
-        thumbnail: note.imageList?.[0]?.urlDefault || note.imageList?.[0]?.url || '',
-        width: variants[0].width,
-        height: variants[0].height,
-      }));
+  const isVideoNote = note.type === 'video' || streams.length > 0 ||
+    !!note.video?.consumer?.originVideoKey;
+  if (isVideoNote) {
+    // Only the unwatermarked original is offered (user instruction:
+    // no watermarked variant at all). The stream masterUrl copy has
+    // the Xiaohongshu badge + author overlay burned in, so it is
+    // never returned, not even as a fallback.
+    const originVideo = await xhsOriginVideo(note);
+    if (!originVideo) {
+      throw new Error(
+        '这条视频暂时拿不到无水印原画，为避免给你带水印的版本就没有返回。可以稍后再试，或在小红书 App 里重新复制分享链接。'
+      );
     }
+    const variants = [{
+      url: originVideo.url,
+      label: originVideo.height ? `原画${Math.min(originVideo.width || originVideo.height, originVideo.height)}P · 无水印` : '原画 · 无水印',
+      width: originVideo.width,
+      height: originVideo.height,
+    }];
+    media.push(videoItem(origin, variants[0].url, {
+      variants,
+      thumbnail: await xhsOriginalImage(note.imageList?.[0], note.imageList?.[0]?.urlDefault || note.imageList?.[0]?.url || ''),
+      width: variants[0].width,
+      height: variants[0].height,
+    }));
   }
   if (!media.length && Array.isArray(note.imageList)) {
-    for (const im of note.imageList) {
-      const u =
+    const picked = note.imageList.map((im) => ({
+      im,
+      u:
         im.urlDefault ||
         im.url ||
         im.infoList?.find((x) => x.imageScene === 'H5_DTL')?.url ||
         im.infoList?.find((x) => x.imageScene === 'WB_DFT')?.url ||
-        im.infoList?.[0]?.url;
-      if (u) media.push(imgItem(origin, u, { width: im.width || 0, height: im.height || 0 }));
-    }
+        im.infoList?.[0]?.url,
+    })).filter((x) => x.u);
+    const originals = await Promise.all(picked.map((x) => xhsOriginalImage(x.im, x.u)));
+    picked.forEach((x, i) => {
+      media.push(imgItem(origin, originals[i], { width: x.im.width || 0, height: x.im.height || 0 }));
+    });
   }
   if (!media.length) throw new Error('这条小红书笔记里没有找到可下载的图片或视频。');
   return {
@@ -714,7 +845,10 @@ async function handleMedia(req, res, url) {
     first = r.value;
   }
   const out = { ...corsHeaders(req) };
-  const ct = upstream.headers.get('Content-Type');
+  let ct = upstream.headers.get('Content-Type');
+  // XHS original-video CDN serves MP4 as octet-stream; normalize so
+  // browsers preview/save it as video.
+  if (ct && /octet-stream/i.test(ct) && /^sns-video-/.test(host)) ct = 'video/mp4';
   if (ct) out['Content-Type'] = ct;
   for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges']) {
     const v = upstream.headers.get(h);
@@ -726,13 +860,25 @@ async function handleMedia(req, res, url) {
     out['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`;
   }
   res.writeHead(upstream.status, out);
-  if (first) res.write(Buffer.from(first));
-  if (reader) {
-    for (;;) {
-      const r = await reader.read();
-      if (r.done) break;
-      if (r.value && r.value.length) res.write(Buffer.from(r.value));
+  let sentBytes = 0;
+  let reported = false;
+  const reportOnce = () => { if (!reported) { reported = true; reportUsage(sentBytes); } };
+  res.once('finish', reportOnce);
+  res.once('close', reportOnce);
+  try {
+    if (first) { sentBytes += first.length; res.write(Buffer.from(first)); }
+    if (reader) {
+      for (;;) {
+        const r = await reader.read();
+        if (r.done) break;
+        if (r.value && r.value.length) { sentBytes += r.value.length; res.write(Buffer.from(r.value)); }
+      }
     }
+  } catch (e) {
+    // Client went away mid-stream; bytes already sent still count.
+    reportOnce();
+    try { res.end(); } catch (_) {}
+    return;
   }
   res.end();
 }
@@ -740,7 +886,7 @@ async function handleMedia(req, res, url) {
 function detectPlatform(url, given) {
   if (given && given !== 'unknown') return given;
   if (/bilibili\.com|b23\.tv|bili2233\.cn/i.test(url)) return 'bilibili';
-  if (/xiaohongshu\.com|xhslink\.com/i.test(url)) return 'xiaohongshu';
+  if (/xiaohongshu\.com|xhslink\.(com|cn)/i.test(url)) return 'xiaohongshu';
   if (/douyin\.com|iesdouyin\.com/i.test(url)) return 'douyin';
   if (/instagram\.com/i.test(url)) return 'instagram';
   if (/threads\.(net|com)/i.test(url)) return 'threads';
