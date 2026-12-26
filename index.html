@@ -1469,6 +1469,64 @@
         transition: none;
       }
     }
+
+    /* ===== 1:1 演示最终版 token（fen-se-bo-li-uiyan-shi）===== */
+    :root{
+      --bg:#c9cde0;
+      --page-bg:radial-gradient(980px 560px at 50% 6%,rgba(248,200,220,.55),rgba(248,200,220,0) 64%),radial-gradient(860px 640px at 92% -4%,rgba(158,163,196,.5),rgba(158,163,196,0) 60%),radial-gradient(880px 680px at -6% 104%,rgba(180,184,214,.5),rgba(180,184,214,0) 58%),linear-gradient(172deg,#bcc0d6 0%,#c9cde0 30%,#d3d6e6 52%,#eec9da 76%,#ccd0e2 100%);
+      --surface:linear-gradient(145deg,rgba(224,227,241,.97),rgba(201,205,226,.95) 54%,rgba(236,207,224,.95));
+      --surface-soft:var(--surface);
+      --surface-well:linear-gradient(145deg,#adb2cd,#dfb7cb);
+      --accent:#544d7d; --text-main:#353a52; --text-sub:#565a73; --text-muted:#767b99;
+      --rose:#f8c8dc; --rose-soft:#f9dce9; --btn-ink:#343a5e;
+      --iris-grad:linear-gradient(145deg,#d6daf0 0%,#b2b9de 42%,#969fcb 78%,#aa97c6 100%);
+      --iris-grad-hover:linear-gradient(145deg,#d6daf0 0%,#b2b9de 42%,#969fcb 78%,#aa97c6 100%);
+      --sh-light:rgba(255,255,255,.86); --sh-dark:rgba(102,107,143,.62);
+      --shadow-raised:9px 9px 18px var(--sh-dark),-9px -9px 18px var(--sh-light);
+      --shadow-raised-sm:5px 5px 12px var(--sh-dark),-5px -5px 12px var(--sh-light);
+      --shadow-raised-xs:3px 3px 8px var(--sh-dark),-3px -3px 8px var(--sh-light);
+      --shadow-inset:inset 6px 6px 14px var(--sh-dark),inset -6px -6px 14px var(--sh-light);
+      --shadow-inset-sm:inset 4px 4px 10px var(--sh-dark),inset -4px -4px 10px var(--sh-light);
+      --shadow-btn:7px 7px 18px rgba(102,107,143,.45),-6px -6px 14px var(--sh-light),inset 0 1px 0 rgba(255,255,255,.65);
+    }
+    body{background-color:var(--bg);background-image:var(--page-bg);background-repeat:no-repeat;background-size:100% 100%;background-attachment:scroll;padding:14px 16px calc(118px + env(safe-area-inset-bottom,0px))}
+    .app-shell{max-width:560px}
+    .header{position:sticky;top:14px;z-index:40;min-height:80px;padding:14px 18px;margin-bottom:28px;background:var(--surface);box-shadow:var(--shadow-raised)}
+    .brand{gap:12px}.brand-icon{width:42px;height:42px;background:var(--surface-well);box-shadow:var(--shadow-inset)}
+    .brand-text h1{font-size:17px;color:var(--text-main);letter-spacing:.02em}
+    .brand-text p{font-size:10.5px;letter-spacing:.16em;color:var(--text-muted);font-weight:500}
+    .header .btn-primary{flex:none;min-height:48px;padding:0 26px;font-size:15.5px;box-shadow:5px 6px 14px rgba(102,107,143,.42),-5px -5px 12px var(--sh-light),inset 0 1px 0 rgba(255,255,255,.65)}
+    .card,.notice-card,.quota-card{background:var(--surface);box-shadow:var(--shadow-raised);border-radius:48px;padding:clamp(24px,4.6vw,40px);margin-bottom:34px;position:relative}
+    #parseView .card-soft::after{content:"";position:absolute;inset:14px;border-radius:38px;pointer-events:none;border:1.5px dashed rgba(248,200,220,.45)}
+    .input-label{color:var(--accent);font-size:15px}
+    .textarea-wrap{background:var(--surface-well);box-shadow:inset 9px 9px 18px var(--sh-dark),inset -9px -9px 18px var(--sh-light);border-radius:40px;padding:20px 24px;margin-top:20px}
+    .textarea-wrap:focus-within{box-shadow:inset 9px 9px 18px var(--sh-dark),inset -9px -9px 18px var(--sh-light),0 0 0 2px rgba(248,200,220,.45)}
+    textarea#linkInput{font-size:16.5px;min-height:72px}
+    .btn{min-height:58px;padding:0 32px;font-size:16px;font-weight:600}
+    .btn-primary{background:var(--iris-grad);color:var(--btn-ink);box-shadow:var(--shadow-btn)}
+    .btn-primary:active:not(:disabled){box-shadow:inset 5px 5px 14px rgba(84,90,130,.5),inset -5px -5px 14px rgba(255,255,255,.55);transform:none}
+    .btn-soft,.btn-ghost{background:var(--surface);color:var(--text-main);box-shadow:var(--shadow-raised-sm)}
+    .btn-soft:active:not(:disabled),.btn-ghost:active:not(:disabled){background:var(--surface-well);box-shadow:var(--shadow-inset)}
+    .btn-row{gap:16px;justify-content:center;margin-top:34px;position:relative;z-index:1}
+    .btn-row .btn{font-size:17px;padding:0 20px}
+    .support-bar{flex-direction:column;align-items:center;margin-top:28px;position:relative;z-index:1}
+    .platform-chips{justify-content:center;gap:13px}
+    .chip{min-height:46px;padding:0 22px;font-size:14.5px;font-weight:550;color:var(--text-sub);background:var(--surface);box-shadow:var(--shadow-raised-sm)}
+    .chip.on,.quality-pill.active{color:var(--accent);font-weight:700;background:var(--surface-well);box-shadow:var(--shadow-inset)}
+    .help-drawer,.detected-pill,.extracted-preview{background:var(--surface-well);box-shadow:var(--shadow-inset-sm)}
+    .bottom-nav{width:min(520px,calc(100% - 36px));padding:10px 14px;gap:0;align-items:flex-end;justify-content:space-around;background:var(--surface);box-shadow:var(--shadow-raised)}
+    .nav-tab{flex-direction:column;gap:3px;min-width:66px;min-height:54px;padding:6px 4px;font-size:12.5px;font-weight:550;color:var(--text-sub)}
+    .nav-tab.active{background:var(--surface-well);color:var(--accent);font-weight:700;box-shadow:var(--shadow-inset)}
+    .nav-tab.active .tab-badge{background:var(--surface);color:var(--accent);box-shadow:var(--shadow-raised-xs)}
+    .tab-center{width:68px;height:68px;border-radius:50%;margin-top:-32px;flex:none;display:grid;place-items:center;color:var(--btn-ink);background:var(--iris-grad);border:0;cursor:pointer;box-shadow:8px 8px 20px rgba(102,107,143,.45),-6px -6px 14px var(--sh-light),inset 0 1px 0 rgba(255,255,255,.65)}
+    .tab-center:active{box-shadow:inset 5px 5px 14px rgba(84,90,130,.5),inset -5px -5px 14px rgba(255,255,255,.55)}
+    .quota-track,.dl-progress-track{background:var(--surface-well);box-shadow:var(--shadow-inset-sm)}
+    .quota-fill,.dl-progress-bar{background:var(--iris-grad)}
+    .neu-switch-track{background:var(--surface-well);box-shadow:var(--shadow-inset)}
+    .neu-switch input:checked ~ .neu-switch-track{background:linear-gradient(160deg,#c9cdea,#a8aed6);box-shadow:inset 4px 4px 10px rgba(84,90,130,.45),inset -4px -4px 10px rgba(255,255,255,.55)}
+    .history-item,.media-item,.confirm-box,.toast{background:var(--surface);box-shadow:var(--shadow-raised-sm)}
+    .btn-clear-deep{background:var(--iris-grad);color:var(--btn-ink);box-shadow:var(--shadow-btn)}
+    @media(max-width:760px){.header{padding:12px 14px;min-height:74px}.header .btn-primary{padding:0 22px;min-height:46px;font-size:15px}.brand-text p{display:block}.card,.notice-card,.quota-card{padding:24px 20px}.btn-row .btn{flex:1}}
   </style>
 </head>
 <body>
@@ -1478,11 +1536,11 @@
       <div class="brand">
         <div class="brand-icon" aria-hidden="true"><img src="icon.svg" alt="" width="50" height="50" /></div>
         <div class="brand-text">
-          <h1>无水印一键解析</h1>
-          <p>X / IG / 抖音 / B站 / 小红书 / Threads</p>
+          <h1>一键去水印</h1>
+          <p>PINK NEUMORPHISM</p>
         </div>
       </div>
-
+      <button type="button" class="btn btn-primary" id="btnParseTop">开始解析</button>
     </header>
 
     <!-- Main Parse View -->
@@ -1527,7 +1585,7 @@
               <circle cx="11" cy="11" r="8"/>
               <line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
-            开始解析
+            一键解析
           </button>
         </div>
 
@@ -1712,6 +1770,9 @@
     <button type="button" class="nav-tab" id="tabHistory">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
       历史 <span class="tab-badge" id="historyCount">0</span>
+    </button>
+    <button type="button" class="tab-center" id="tabCenter" aria-label="粘贴剪贴板">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <button type="button" class="nav-tab" id="tabSettings">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -4399,6 +4460,10 @@
         if (document.visibilityState === 'visible') goFullscreen();
       });
     })();
+  </script>
+  <script>
+    document.getElementById('btnParseTop').addEventListener('click',function(){document.getElementById('btnParse').click();});
+    document.getElementById('tabCenter').addEventListener('click',function(){document.getElementById('tabParse').click();document.getElementById('btnPaste').click();});
   </script>
 </body>
 </html>
