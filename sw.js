@@ -1,4 +1,4 @@
-// Minimal service worker v3: only to make the page installable as an app.
+// Minimal service worker v4: only to make the page installable as an app.
 // Network-first for everything; API/media requests are never cached.
 self.addEventListener('install', (event) => {
   self.skipWaiting();

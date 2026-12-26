@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#C9CDE0" />
-  <link rel="manifest" href="manifest.webmanifest?v=7" />
+  <link rel="manifest" href="manifest.webmanifest?v=8" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="https://media-doader-cn-kgmtbgezgo.cn-shenzhen.fcapp.run/apple-touch-icon.png" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -4371,37 +4371,11 @@
     // (proper home-screen icon, no browser badge).
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=3').catch(() => {});
+        navigator.serviceWorker.register('sw.js?v=4').catch(() => {});
       });
     }
-    // Installed app: if the WebAPK still launches standalone/minimal-ui
-    // (stale manifest at install time), enter true fullscreen on tap.
-    // A system back-swipe exits fullscreen, so re-enter on the next tap
-    // instead of only once. Capture phase, never preventDefault, so
-    // inputs and buttons keep working normally.
-    (function () {
-      var installed = window.matchMedia('(display-mode: standalone)').matches ||
-        window.matchMedia('(display-mode: minimal-ui)').matches;
-      if (!installed || !document.fullscreenEnabled) return;
-      function goFullscreen() {
-        if (document.fullscreenElement) return;
-        var el = document.documentElement;
-        try {
-          var p = el.requestFullscreen && el.requestFullscreen({ navigationUI: 'hide' });
-          if (p && p.catch) p.catch(function () {});
-        } catch (e) { /* needs a user gesture; next tap retries */ }
-      }
-      window.addEventListener('pointerdown', goFullscreen, { capture: true, passive: true });
-      document.addEventListener('fullscreenchange', function () {
-        // Exited via back-swipe: arm re-entry for the next tap (above).
-        // Also try immediately in case a gesture context is still live.
-        if (!document.fullscreenElement) goFullscreen();
-      });
-      window.addEventListener('pageshow', goFullscreen);
-      document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible') goFullscreen();
-      });
-    })();
+    // Standalone PWA (Gemini method): no manual fullscreen requests;
+    // system bars stay, background fills behind them via theme-color + safe-area.
   </script>
 </body>
 </html>

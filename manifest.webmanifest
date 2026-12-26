@@ -6,7 +6,7 @@
   "id": "/media-downloader/",
   "start_url": "/media-downloader/",
   "scope": "/media-downloader/",
-  "display": "fullscreen",
+  "display": "standalone",
   "orientation": "portrait",
   "background_color": "#C9CDE0",
   "theme_color": "#C9CDE0",
