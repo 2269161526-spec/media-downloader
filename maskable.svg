@@ -1,26 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#f9a8c9"/><stop offset="0.55" stop-color="#ec749f"/><stop offset="1" stop-color="#e05c8c"/>
-  </linearGradient></defs>
-  <rect width="1024" height="1024" fill="url(#g)"/>
-  <circle cx="60" cy="40" r="150" fill="#ffffff" opacity="0.14"/>
-  <circle cx="920" cy="860" r="190" fill="#ffffff" opacity="0.12"/>
-  <circle cx="880" cy="150" r="60" fill="#ffffff" opacity="0.18"/>
-  <g transform="translate(512 512) scale(0.76) translate(-512 -512)">
-    <polygon points="247,300 367,120 472,285" fill="#ffffff"/>
-    <polygon points="304,278 364,185 414,268" fill="#f9b7d1"/>
-    <polygon points="552,285 687,120 777,300" fill="#ffffff"/>
-    <polygon points="610,268 684,185 720,278" fill="#f9b7d1"/>
-    <rect x="462" y="300" width="100" height="260" rx="50" fill="#ffffff"/>
-    <polygon points="372,505 652,505 512,685" fill="#ffffff"/>
-    <rect x="292" y="690" width="440" height="55" rx="27" fill="#ffffff"/>
-    <rect x="292" y="610" width="55" height="135" rx="27" fill="#ffffff"/>
-    <rect x="677" y="610" width="55" height="135" rx="27" fill="#ffffff"/>
-    <g fill="#ffffff" opacity="0.75">
-      <ellipse cx="843" cy="854" rx="43" ry="34"/>
-      <ellipse cx="802" cy="794" rx="20" ry="26"/>
-      <ellipse cx="858" cy="778" rx="20" ry="26"/>
-      <ellipse cx="912" cy="794" rx="20" ry="26"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#EFF1F9"/>
+      <stop offset="0.38" stop-color="#DDE1F0"/>
+      <stop offset="0.76" stop-color="#B9C0D9"/>
+      <stop offset="1" stop-color="#9CA6C6"/>
+    </linearGradient>
+    <radialGradient id="pinkGlow" cx="0.88" cy="0.06" r="0.78">
+      <stop offset="0" stop-color="#F6C6E0" stop-opacity="0.72"/>
+      <stop offset="0.52" stop-color="#F6C6E0" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#F6C6E0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="irisGlow" cx="0.05" cy="0.98" r="0.82">
+      <stop offset="0" stop-color="#6F7AAD" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#6F7AAD" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="7" stdDeviation="7" flood-color="#59658F" flood-opacity="0.24"/>
+    </filter>
+    <g id="mark" fill="#FFFFFF">
+      <!-- original cat ears, spread just a little wider -->
+      <path d="M104 208 L138 112 L216 196 Z" fill="none" stroke="#FFFFFF" stroke-width="19" stroke-linejoin="round"/>
+      <path d="M296 196 L374 112 L408 208 Z" fill="none" stroke="#FFFFFF" stroke-width="19" stroke-linejoin="round"/>
+      <!-- solid download arrow -->
+      <path d="M231 196 a25 25 0 0 1 50 0 v104 h43 L256 372 L188 300 h43 Z"/>
+      <!-- tray -->
+      <path d="M174 344 v44 a22 22 0 0 0 22 22 h120 a22 22 0 0 0 22-22 v-44" fill="none" stroke="#FFFFFF" stroke-width="23" stroke-linecap="round"/>
+      <!-- small paw, lower right -->
+      <g transform="rotate(-14 402 392)">
+        <ellipse cx="402" cy="402" rx="27" ry="21"/>
+        <circle cx="370" cy="378" r="10"/>
+        <circle cx="391" cy="366" r="11"/>
+        <circle cx="414" cy="367" r="11"/>
+        <circle cx="433" cy="380" r="10"/>
+      </g>
     </g>
-  </g>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#pinkGlow)"/>
+  <rect width="512" height="512" fill="url(#irisGlow)"/>
+  <circle cx="452" cy="118" r="58" fill="#FFFFFF" opacity="0.10"/>
+  <circle cx="62" cy="438" r="76" fill="#FFFFFF" opacity="0.08"/>
+  <circle cx="438" cy="452" r="34" fill="#FFFFFF" opacity="0.07"/>
+  <g transform="translate(56.32 56.32) scale(0.78)"><use href="#mark" filter="url(#softShadow)"/></g>
 </svg>
